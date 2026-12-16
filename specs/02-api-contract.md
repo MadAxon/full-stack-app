@@ -8,12 +8,15 @@
 
 ## 1. Общие правила и заголовки
 
-### 1.1. Выбор профиля (`X-Profile-Id`)
-- Эндпоинт `GET /api/v1/profiles` доступен **без** заголовка `X-Profile-Id`.
-- Все остальные эндпоинты требуют заголовок `X-Profile-Id: <uuid>`.
-- Если заголовок отсутствует или некорректен -> `400 Bad Request` (`MISSING_PROFILE_HEADER` / `INVALID_UUID`).
-- Если профиль не найден -> `404 Not Found` (`PROFILE_NOT_FOUND`).
-- Любой ресурс (`accountId`, `categoryId`, `transactionId`, `ruleId`) проверяется на принадлежность текущему `profile_id`. При попытке обратиться к чужому ресурсу возвращается `404 Not Found`.
+### 1.1. Авторизация (`Authorization: Bearer <token>`)
+- **Публичные эндпоинты** (доступны без токена):
+  - `POST /api/v1/auth/login`
+  - `POST /api/v1/auth/register`
+  - `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`
+  - `/actuator/health`
+- Все остальные эндпоинты `/api/v1/**` требуют заголовок `Authorization: Bearer <jwt>`.
+- Если заголовок отсутствует, имеет неверный формат или токен невалиден/просрочен -> `401 Unauthorized` (`UNAUTHORIZED` / `INVALID_TOKEN`).
+- Идентификатор `userId` извлекается из JWT-токена (`SecurityContextHolder`). Любой ресурс (`accountId`, `categoryId`, `transactionId`, `ruleId`) проверяется на принадлежность текущему `user_id`. При попытке обратиться к чужому ресурсу возвращается `404 Not Found`.
 
 ### 1.2. Единый формат ошибок (RFC 7807 / ErrorResponse)
 
@@ -31,32 +34,69 @@
 Стандартные HTTP-коды:
 - `200 OK` / `201 Created` / `204 No Content`
 - `400 Bad Request` — ошибки валидации полей, некорректный CSV-формат, несовместимый тип категории.
-- `404 Not Found` — профиль или сущность не найдены в рамках профиля.
-- `409 Conflict` — конфликт уникальности имени счёта/категории, попытка удалить счёт с операциями, попытка удалить системную категорию.
+- `401 Unauthorized` — неверный логин/пароль (`INVALID_CREDENTIALS`), отсутствует или невалиден JWT (`UNAUTHORIZED` / `INVALID_TOKEN`).
+- `404 Not Found` — сущность не найдена в рамках текущего пользователя.
+- `409 Conflict` — занятый логин при регистрации (`USERNAME_ALREADY_EXISTS`), конфликт уникальности имени счёта/категории, попытка удалить счёт с операциями, попытка удалить системную категорию.
 - `413 Payload Too Large` — размер CSV-файла превышает лимит (`5 MB`).
+
+### 1.3. Живая документация API (Swagger UI / OpenAPI)
+
+- Интерактивная страница Swagger UI доступна без авторизации по адресу `http://localhost:8080/swagger-ui.html` (спецификация OpenAPI 3 JSON: `http://localhost:8080/v3/api-docs`).
+- В Swagger UI настроена схема безопасности `bearerAuth` (`HTTP Bearer`, формат `JWT`). Для вызова защищённых эндпоинтов достаточно выполнить `POST /api/v1/auth/login` (например, с предзагруженным демо-аккаунтом `demo` / `demo1234`) и вставить полученный `accessToken` в кнопку **Authorize**.
 
 ---
 
 ## 2. Эндпоинты
 
-### 2.1. Профили (`/profiles`)
+### 2.1. Аутентификация (`/auth`)
 
-- **`GET /api/v1/profiles`**
-  - Возвращает список локальных профилей.
-  - Ответ `200 OK`:
+- **`POST /api/v1/auth/login`** (публичный)
+  - Запрос:
     ```json
-    [
-      {
+    {
+      "username": "demo",
+      "password": "demo1234"
+    }
+    ```
+  - Ответ `200 OK` (`AuthResponse`):
+    ```json
+    {
+      "accessToken": "<jwt>",
+      "tokenType": "Bearer",
+      "expiresInSeconds": 86400,
+      "user": {
         "id": "11111111-1111-1111-1111-111111111111",
-        "name": "Основной (Демо)",
-        "currency": "RUB"
-      },
-      {
-        "id": "22222222-2222-2222-2222-222222222222",
-        "name": "Чистый профиль",
+        "username": "demo",
+        "displayName": "Основной (Демо)",
         "currency": "RUB"
       }
-    ]
+    }
+    ```
+  - Неверный логин или пароль -> `401 Unauthorized` (`INVALID_CREDENTIALS`).
+
+- **`POST /api/v1/auth/register`** (публичный)
+  - Создаёт нового пользователя (`username` 3–60 символов `[a-zA-Z0-9._-]`, `password` от 6 символов, `displayName` опционально — по умолчанию равен `username`) и системные fallback-категории `"Прочее"` и `"Прочие доходы"`.
+  - Запрос:
+    ```json
+    {
+      "username": "ivan",
+      "password": "secret123",
+      "displayName": "Иван"
+    }
+    ```
+  - Ответ `201 Created`: `AuthResponse`.
+  - Логин уже занят -> `409 Conflict` (`USERNAME_ALREADY_EXISTS`).
+
+- **`GET /api/v1/auth/me`** (требует Bearer JWT)
+  - Возвращает данные текущего авторизованного пользователя.
+  - Ответ `200 OK` (`UserDto`):
+    ```json
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "username": "demo",
+      "displayName": "Основной (Демо)",
+      "currency": "RUB"
+    }
     ```
 
 ---
@@ -64,7 +104,7 @@
 ### 2.2. Счета (`/accounts`)
 
 - **`GET /api/v1/accounts`**
-  - Возвращает все счета профиля + агрегированный `totalBalance`.
+  - Возвращает все счета пользователя + агрегированный `totalBalance`.
   - Ответ `200 OK`:
     ```json
     {
@@ -179,7 +219,7 @@
 ### 2.4. Правила автокатегоризации (`/category-rules`)
 
 - **`GET /api/v1/category-rules`**
-  - Возвращает список правил профиля, отсортированный по `priority ASC, createdAt ASC`.
+  - Возвращает список правил пользователя, отсортированный по `priority ASC, createdAt ASC`.
   - Ответ `200 OK`: массив `CategoryRuleDto` (`id`, `categoryId`, `categoryName`, `keyword`, `direction`, `priority`).
 
 - **`POST /api/v1/category-rules`**

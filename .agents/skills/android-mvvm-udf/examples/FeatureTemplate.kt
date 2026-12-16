@@ -119,7 +119,7 @@ sealed interface BudgetsEffect {
 
 data class AppPreferences(
     val serverUrl: String,
-    val activeProfileId: UUID?,
+    val authToken: String?,
 )
 
 interface AppPreferencesRepository {
@@ -176,7 +176,7 @@ class BudgetsViewModel(
             ) { prefs, month, _ -> prefs to month }
                 .flatMapLatest { (prefs, month) ->
                     flow {
-                        if (prefs.activeProfileId == null) {
+                        if (prefs.authToken.isNullOrBlank()) {
                             emit(BudgetsUiState(selectedMonth = month, content = BudgetsContentState.Empty))
                             return@flow
                         }

@@ -24,9 +24,9 @@ Follow this pattern for every feature under `android/app/src/main/java/com/finap
    - Model transient events (snackbars, navigation, closing a modal sheet) as a `sealed interface XxxEffect`.
    - Expose them via `private val _effects = Channel<XxxEffect>(Channel.BUFFERED)` and `val effects = _effects.receiveAsFlow()`.
    - Never store one-off navigation or toast/snackbar flags inside `UiState`.
-4. **Reactive Profile & Server URL Reloading**:
-   - Because `activeProfileId` and `serverUrl` can change at any time in `AppPreferencesRepository`, observe `appPreferencesRepository.preferencesFlow` (distinct on `activeProfileId` and `serverUrl`) combined with a `reloadTrigger` (`MutableSharedFlow<Unit>(extraBufferCapacity = 1)`) using `flatMapLatest` / `collectLatest` in `ViewModel`.
-   - Switching profiles or changing the server URL automatically triggers a clean reload without manual event buses.
+4. **Reactive Auth & Server URL Reloading**:
+   - Because `authToken` and `serverUrl` can change at any time in `AppPreferencesRepository` (login, logout, server URL edit), observe `appPreferencesRepository.preferencesFlow` (distinct on `authToken` and `serverUrl`) combined with a `reloadTrigger` (`MutableSharedFlow<Unit>(extraBufferCapacity = 1)`) using `flatMapLatest` / `collectLatest` in `ViewModel`.
+   - Logging in, logging out, or changing the server URL automatically triggers a clean reload (or resets to `Empty` when `authToken` is null) without manual event buses.
 5. **Compose `Route` vs Stateless `Screen`**:
    - **`XxxRoute`**: Stateful entry point wired into Navigation Compose. Injects `viewModel: XxxViewModel = koinViewModel()`, collects `uiState` with `collectAsStateWithLifecycle()`, collects `viewModel.effects` inside `LaunchedEffect(viewModel)` using `repeatOnLifecycle(Lifecycle.State.STARTED)`, and passes method references (`viewModel::onRefresh`, etc.) down.
    - **`XxxScreen`**: Pure stateless `@Composable` taking `uiState: XxxUiState` and lambda callbacks. Never pass `ViewModel`, `NavController`, or Koin into `XxxScreen`.
@@ -53,7 +53,7 @@ Follow this pattern for every feature under `android/app/src/main/java/com/finap
    - Add a `@Preview` composable passing sample `XxxUiState` instances to `XxxScreen`.
 5. **Write Unit Tests** in `app/src/test/java/com/finapp/feature/<name>/<Name>ViewModelTest.kt`:
    - Use `kotlinx-coroutines-test` (`runTest`) with fake repositories (no Hilt/MockK required).
-   - Verify `Loading -> Ready / Empty / Error`, reactive reload on `activeProfileId` change, and emitted `XxxEffect` items.
+   - Verify `Loading -> Ready / Empty / Error`, reactive reload on `authToken` change, and emitted `XxxEffect` items.
 
 See full reference implementations in:
 - [FeatureTemplate.kt](./examples/FeatureTemplate.kt)

@@ -35,12 +35,12 @@ class MainDispatcherRule(
 }
 
 private class FakeAppPreferencesRepository(
-    initialProfileId: UUID?,
+    initialToken: String?,
 ) : AppPreferencesRepository {
     val state = MutableStateFlow(
         AppPreferences(
             serverUrl = "http://10.0.2.2:8080",
-            activeProfileId = initialProfileId,
+            authToken = initialToken,
         ),
     )
     override val preferencesFlow = state
@@ -81,12 +81,12 @@ class BudgetsViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
 
-    private val profileOne = UUID.fromString("11111111-1111-1111-1111-111111111111")
-    private val profileTwo = UUID.fromString("22222222-2222-2222-2222-222222222222")
+    private val demoToken = "demo-jwt-token"
+    private val cleanToken = "clean-jwt-token"
 
     @Test
-    fun `loads budgets on init and reloads when active profile changes`() = runTest {
-        val prefs = FakeAppPreferencesRepository(profileOne)
+    fun `loads budgets on init and reloads when auth token changes`() = runTest {
+        val prefs = FakeAppPreferencesRepository(demoToken)
         val repo = FakeBudgetRepository()
 
         val viewModel = BudgetsViewModel(repo, prefs)
@@ -95,11 +95,11 @@ class BudgetsViewModelTest {
         assertTrue(viewModel.uiState.value.content is BudgetsContentState.Ready)
         assertEquals(1, repo.requestedMonths.size)
 
-        // Switching to empty profile clears items automatically via preferencesFlow
+        // Switching to clean user token clears items automatically via preferencesFlow
         repo.nextResult = ApiResult.Success(
             MonthlyBudgetsResult(BigDecimal.ZERO, BigDecimal.ZERO, emptyList()),
         )
-        prefs.state.value = prefs.state.value.copy(activeProfileId = profileTwo)
+        prefs.state.value = prefs.state.value.copy(authToken = cleanToken)
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.content is BudgetsContentState.Empty)
@@ -108,7 +108,7 @@ class BudgetsViewModelTest {
 
     @Test
     fun `maps network failure to string resource and backend error to dynamic text`() = runTest {
-        val prefs = FakeAppPreferencesRepository(profileOne)
+        val prefs = FakeAppPreferencesRepository(demoToken)
         val repo = FakeBudgetRepository().apply {
             nextResult = ApiResult.Error(
                 code = null,
@@ -125,20 +125,20 @@ class BudgetsViewModelTest {
         assertEquals(UiText.Resource(R.string.error_network_unreachable), networkError.message)
 
         repo.nextResult = ApiResult.Error(
-            code = "PROFILE_NOT_FOUND",
-            backendMessage = "Профиль не найден",
+            code = "UNAUTHORIZED",
+            backendMessage = "Требуется авторизация",
             isNetworkError = false,
         )
         viewModel.onRefresh()
         advanceUntilIdle()
 
         val backendError = viewModel.uiState.value.content as BudgetsContentState.Error
-        assertEquals(UiText.Dynamic("Профиль не найден"), backendError.message)
+        assertEquals(UiText.Dynamic("Требуется авторизация"), backendError.message)
     }
 
     @Test
     fun `updating limit emits snackbar resource effect and refreshes data`() = runTest {
-        val prefs = FakeAppPreferencesRepository(profileOne)
+        val prefs = FakeAppPreferencesRepository(demoToken)
         val repo = FakeBudgetRepository()
         val viewModel = BudgetsViewModel(repo, prefs)
         advanceUntilIdle()
