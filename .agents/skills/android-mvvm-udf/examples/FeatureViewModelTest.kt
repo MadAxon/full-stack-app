@@ -1,5 +1,6 @@
 package com.finapp.feature.budgets
 
+import com.finapp.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,12 +107,12 @@ class BudgetsViewModelTest {
     }
 
     @Test
-    fun `emits network error state with retry flag when backend is unreachable`() = runTest {
+    fun `maps network failure to string resource and backend error to dynamic text`() = runTest {
         val prefs = FakeAppPreferencesRepository(profileOne)
         val repo = FakeBudgetRepository().apply {
             nextResult = ApiResult.Error(
                 code = null,
-                message = "Нет связи с локальным сервером",
+                backendMessage = null,
                 isNetworkError = true,
             )
         }
@@ -119,13 +120,24 @@ class BudgetsViewModelTest {
         val viewModel = BudgetsViewModel(repo, prefs)
         advanceUntilIdle()
 
-        val error = viewModel.uiState.value.content as BudgetsContentState.Error
-        assertTrue(error.isNetworkError)
-        assertEquals("Нет связи с локальным сервером", error.message)
+        val networkError = viewModel.uiState.value.content as BudgetsContentState.Error
+        assertTrue(networkError.isNetworkError)
+        assertEquals(UiText.Resource(R.string.error_network_unreachable), networkError.message)
+
+        repo.nextResult = ApiResult.Error(
+            code = "PROFILE_NOT_FOUND",
+            backendMessage = "Профиль не найден",
+            isNetworkError = false,
+        )
+        viewModel.onRefresh()
+        advanceUntilIdle()
+
+        val backendError = viewModel.uiState.value.content as BudgetsContentState.Error
+        assertEquals(UiText.Dynamic("Профиль не найден"), backendError.message)
     }
 
     @Test
-    fun `updating limit emits snackbar effect and refreshes data`() = runTest {
+    fun `updating limit emits snackbar resource effect and refreshes data`() = runTest {
         val prefs = FakeAppPreferencesRepository(profileOne)
         val repo = FakeBudgetRepository()
         val viewModel = BudgetsViewModel(repo, prefs)
@@ -135,7 +147,10 @@ class BudgetsViewModelTest {
         val effect = viewModel.effects.first()
         advanceUntilIdle()
 
-        assertEquals(BudgetsEffect.ShowSnackbar("Лимит категории обновлён"), effect)
+        assertEquals(
+            BudgetsEffect.ShowSnackbar(UiText.Resource(R.string.budgets_limit_updated)),
+            effect,
+        )
         assertEquals(2, repo.requestedMonths.size)
     }
 }

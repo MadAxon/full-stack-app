@@ -1,5 +1,7 @@
 package com.finapp.feature.budgets
 
+import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +20,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -25,6 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
+import com.finapp.R
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +52,29 @@ import java.math.BigDecimal
 import java.time.YearMonth
 import java.util.UUID
 
+// --- 0. Shared UiText Wrapper (App Strings in strings.xml vs Backend Strings) ---
+
+sealed interface UiText {
+    data class Resource(
+        @StringRes val resId: Int,
+        val args: List<Any> = emptyList(),
+    ) : UiText
+
+    // Used strictly for dynamic text returned from the backend (e.g., ErrorResponse.message, category names)
+    data class Dynamic(val value: String) : UiText
+
+    fun asString(context: Context): String = when (this) {
+        is Resource -> context.getString(resId, *args.toTypedArray())
+        is Dynamic -> value
+    }
+
+    @Composable
+    fun asString(): String = when (this) {
+        is Resource -> stringResource(resId, *args.toTypedArray())
+        is Dynamic -> value
+    }
+}
+
 // --- 1. Contract: UiState & One-Off Effects ---
 
 enum class BudgetStatus { OK, WARNING, EXCEEDED }
@@ -65,7 +93,7 @@ sealed interface BudgetsContentState {
     data object Loading : BudgetsContentState
     data object Empty : BudgetsContentState
     data class Error(
-        val message: String,
+        val message: UiText,
         val isNetworkError: Boolean,
     ) : BudgetsContentState
 
@@ -83,7 +111,7 @@ data class BudgetsUiState(
 )
 
 sealed interface BudgetsEffect {
-    data class ShowSnackbar(val message: String) : BudgetsEffect
+    data class ShowSnackbar(val message: UiText) : BudgetsEffect
     data object NavigateToSettings : BudgetsEffect
 }
 
@@ -102,9 +130,15 @@ sealed interface ApiResult<out T> {
     data class Success<T>(val data: T) : ApiResult<T>
     data class Error(
         val code: String?,
-        val message: String,
+        val backendMessage: String?,
         val isNetworkError: Boolean,
     ) : ApiResult<Nothing>
+}
+
+private fun ApiResult.Error.toUiText(): UiText = when {
+    !backendMessage.isNullOrBlank() -> UiText.Dynamic(backendMessage)
+    isNetworkError -> UiText.Resource(R.string.error_network_unreachable)
+    else -> UiText.Resource(R.string.error_unexpected)
 }
 
 data class MonthlyBudgetsResult(
@@ -174,7 +208,7 @@ class BudgetsViewModel(
                                         selectedMonth = month,
                                         isRefreshing = false,
                                         content = BudgetsContentState.Error(
-                                            message = result.message,
+                                            message = result.toUiText(),
                                             isNetworkError = result.isNetworkError,
                                         ),
                                     ),
@@ -199,12 +233,12 @@ class BudgetsViewModel(
         viewModelScope.launch {
             when (val result = budgetRepository.updateCategoryLimit(categoryId, newLimit)) {
                 is ApiResult.Success -> {
-                    _effects.send(BudgetsEffect.ShowSnackbar("Лимит категории обновлён"))
+                    _effects.send(BudgetsEffect.ShowSnackbar(UiText.Resource(R.string.budgets_limit_updated)))
                     reloadTrigger.tryEmit(Unit)
                 }
 
                 is ApiResult.Error -> {
-                    _effects.send(BudgetsEffect.ShowSnackbar(result.message))
+                    _effects.send(BudgetsEffect.ShowSnackbar(result.toUiText()))
                 }
             }
         }
@@ -233,12 +267,15 @@ fun BudgetsRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
 
     LaunchedEffect(viewModel, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             viewModel.effects.collect { effect ->
                 when (effect) {
-                    is BudgetsEffect.ShowSnackbar -> snackbarHostState.showSnackbar(effect.message)
+                    is BudgetsEffect.ShowSnackbar -> {
+                        snackbarHostState.showSnackbar(effect.message.asString(context))
+                    }
                     BudgetsEffect.NavigateToSettings -> onNavigateToSettings()
                 }
             }
@@ -268,24 +305,32 @@ fun BudgetsScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            OutlinedButton(onClick = onPreviousMonth) { Text("<") }
+            OutlinedButton(onClick = onPreviousMonth) {
+                Text(stringResource(R.string.budgets_previous_month))
+            }
             Text(uiState.selectedMonth.toString(), style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(onClick = onNextMonth) { Text(">") }
+            OutlinedButton(onClick = onNextMonth) {
+                Text(stringResource(R.string.budgets_next_month))
+            }
         }
 
         when (val content = uiState.content) {
             BudgetsContentState.Loading -> CircularProgressIndicator(modifier = Modifier.padding(top = 24.dp))
             BudgetsContentState.Empty -> Text(
-                text = "Лимиты по категориям ещё не заданы",
+                text = stringResource(R.string.budgets_empty),
                 modifier = Modifier.padding(top = 24.dp),
             )
 
             is BudgetsContentState.Error -> Column(modifier = Modifier.padding(top = 24.dp)) {
-                Text(text = content.message, color = MaterialTheme.colorScheme.error)
+                Text(text = content.message.asString(), color = MaterialTheme.colorScheme.error)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onRefresh) { Text("Повторить") }
+                    Button(onClick = onRefresh) {
+                        Text(stringResource(R.string.action_retry))
+                    }
                     if (content.isNetworkError) {
-                        OutlinedButton(onClick = onOpenSettings) { Text("Настройки сервера") }
+                        OutlinedButton(onClick = onOpenSettings) {
+                            Text(stringResource(R.string.action_server_settings))
+                        }
                     }
                 }
             }
@@ -301,7 +346,14 @@ fun BudgetsScreen(
                         BudgetStatus.EXCEEDED -> Color(0xFFD32F2F)
                     }
                     Column {
-                        Text("${item.categoryName}: ${item.spent} ₽ / ${item.monthlyLimit} ₽")
+                        Text(
+                            stringResource(
+                                R.string.budgets_item_progress,
+                                item.categoryName,
+                                item.spent.toPlainString(),
+                                item.monthlyLimit.toPlainString(),
+                            ),
+                        )
                         LinearProgressIndicator(
                             progress = { (item.percentUsed / 100f).coerceIn(0f, 1f) },
                             color = progressColor,

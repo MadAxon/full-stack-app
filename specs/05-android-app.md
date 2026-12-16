@@ -31,7 +31,7 @@ android/app/src/main/java/com/finapp/
 │   │   └── dto/                          # DTO для всех эндпоинтов /api/v1/...
 │   ├── ui/
 │   │   ├── theme/                        # Material 3 Light/Dark тема и цвета статусов
-│   │   └── components/                   # Общие компоненты: MoneyText, ErrorBanner, EmptyState
+│   │   └── components/                   # Общие компоненты: UiText, MoneyText, ErrorBanner, EmptyState
 │   └── di/
 │       └── AppModules.kt                 # Koin-модули (network, repositories, viewModels)
 └── feature/
@@ -68,6 +68,8 @@ android/app/src/main/java/com/finapp/
 ---
 
 ## 4. Навигация и экраны приложения
+
+> **Локализация и строковые ресурсы**: все отображаемые пользователю строки (за исключением тегов, `id`, технических ключей и динамических строк, возвращаемых с бэкенда) должны храниться в `res/values/strings.xml` и подключаться через `stringResource(...)` или `UiText`, без хардкода в Kotlin-файлах.
 
 Нижняя панель навигации (`NavigationBar`) с 4 основными разделами + доступ к Настройкам/Профилям через верхнюю панель (`TopAppBar`):
 

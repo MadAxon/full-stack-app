@@ -32,20 +32,24 @@ Follow this pattern for every feature under `android/app/src/main/java/com/finap
    - **`XxxScreen`**: Pure stateless `@Composable` taking `uiState: XxxUiState` and lambda callbacks. Never pass `ViewModel`, `NavController`, or Koin into `XxxScreen`.
 6. **Online-First Network Error UX**:
    - Map repository `ApiResult.Error` so network/connection failures set `isNetworkError = true`.
-   - In `Error` UI states, render a Russian message and two actions: **«Повторить»** and **«Настройки сервера»**.
+   - In `Error` UI states, render a Russian message and two actions (retry and server settings) loaded from string resources.
+7. **String Resources (`strings.xml` & `UiText`)**:
+   - Declare all user-facing strings in `res/values/strings.xml` — never hardcode user-visible strings in Kotlin files (ViewModels, state models, or Composables).
+   - Exceptions are limited strictly to non-user-facing strings (log tags, route/test tags, IDs) and dynamic strings returned by the backend.
+   - In `ViewModel` / `UiState` / `Effect`, wrap user-facing messages in `UiText` (`UiText.Resource(@StringRes resId, args)` for app strings vs `UiText.Dynamic(value)` for backend-provided messages), and resolve them in Compose via `stringResource(...)` / `UiText.asString()`.
 
 ## Implementation Steps
 
 1. **Define State & Effects** in `feature/<name>/<Name>Contract.kt`:
    - `XxxUiState` (and `ContentState` if the screen keeps persistent filters/period).
-   - `XxxEffect` sealed interface.
+   - `XxxEffect` sealed interface using `UiText` for snackbar/message text.
 2. **Implement ViewModel** in `feature/<name>/<Name>ViewModel.kt`:
    - Inject domain/network repositories and `AppPreferencesRepository` via constructor (no `SavedStateHandle` hacks unless navigation args require it).
    - Keep `stateIn` / `update` logic deterministic; guard monetary inputs with `BigDecimal`.
 3. **Wire Koin** in `core/di/AppModules.kt`:
    - Register `viewModelOf(::XxxViewModel)`.
 4. **Build `Route` + `Screen`** in `feature/<name>/<Name>Screen.kt`:
-   - Keep all user-visible strings, currency formatting (`₽`), and error labels in Russian.
+   - Declare all user-visible Russian UI copy in `res/values/strings.xml` and reference it with `stringResource(...)` or `UiText.asString()`.
    - Add a `@Preview` composable passing sample `XxxUiState` instances to `XxxScreen`.
 5. **Write Unit Tests** in `app/src/test/java/com/finapp/feature/<name>/<Name>ViewModelTest.kt`:
    - Use `kotlinx-coroutines-test` (`runTest`) with fake repositories (no Hilt/MockK required).
