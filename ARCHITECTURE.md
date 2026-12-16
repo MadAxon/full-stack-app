@@ -23,7 +23,7 @@ flowchart LR
     end
 
     subgraph docker["Docker Compose (backend/docker-compose.yml)"]
-        subgraph backend["Backend (:8080, Spring Boot 3.4 + Kotlin 2.1, JDK 21)"]
+        subgraph backend["Backend (:8080, Spring Boot 3.4 + Kotlin 2.1, JDK 17)"]
             sec["Spring Security +\nJwtAuthenticationFilter (Bearer JWT)"]
             api["REST Controllers\n(/api/v1/* + Swagger UI)"]
             svc["Service Layer\n(@Transactional, бизнес-логика)"]

@@ -173,4 +173,4 @@ android/app/src/main/java/com/finapp/
    - `lintDebug` — Android Lint (`abortOnError = true`, включая проверку ресурсов и безопасности).
    - `detekt` — статический анализ по `../config/detekt/detekt.yml` (`maxIssues: 0`).
 4. **GitHub Actions (`.github/workflows/ci.yml`)**:
-   - Job `android` на `ubuntu-latest` (JDK 21 Temurin + Android SDK + кэш Gradle) запускает `./gradlew ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest` в рабочем каталоге `android/`.
+   - Job `android` на `ubuntu-latest` (JDK 17 Temurin + Android SDK + кэш Gradle) запускает `./gradlew ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest` в рабочем каталоге `android/`.

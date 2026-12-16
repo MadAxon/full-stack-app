@@ -6,7 +6,7 @@
 
 ## 1. Зафиксированный стек
 
-- **Kotlin `2.1.x`**, **JDK `21`**, **Spring Boot `3.4.x`** (Gradle Kotlin DSL).
+- **Kotlin `2.1.x`**, **JDK `17`**, **Spring Boot `3.4.x`** (Gradle Kotlin DSL).
 - **Безопасность**: Spring Security (`spring-boot-starter-security`, `BCryptPasswordEncoder`) + stateless JWT (`io.jsonwebtoken:jjwt-*`).
 - **БД**: Spring Data JDBC + `JdbcClient` + Flyway + PostgreSQL 16. **Запрещены** JPA / Hibernate, QueryDSL и lazy-loading мапперы.
 - **CSV / OpenAPI / Health**: `commons-csv`, `springdoc-openapi-starter-webmvc-ui` (`/swagger-ui.html`, схема `bearerAuth`), `spring-boot-starter-actuator` (`/actuator/health`).

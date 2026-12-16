@@ -2,7 +2,7 @@
 
 ## 1. Технологический стек
 
-- **Язык**: Kotlin `2.1.x` / JDK `21` (Toolchain 21)
+- **Язык**: Kotlin `2.1.x` / JDK `17` (Toolchain 17)
 - **Фреймворк**: Spring Boot `3.4.x` (Gradle Kotlin DSL `build.gradle.kts`)
 - **Web**: Spring Web MVC (`spring-boot-starter-web`), `spring-boot-starter-validation`
 - **Безопасность**: Spring Security (`spring-boot-starter-security`, `BCryptPasswordEncoder`) + stateless JWT (`io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson`)
@@ -23,7 +23,7 @@
 
 ```text
 backend/
-├── Dockerfile                           # Multi-stage сборка backend (JDK 21 -> JRE 21)
+├── Dockerfile                           # Multi-stage сборка backend (JDK 17 -> JRE 17)
 ├── docker-compose.yml                   # Сервисы postgres + backend без внешней настройки
 ├── build.gradle.kts
 ├── settings.gradle.kts
@@ -133,8 +133,8 @@ docker compose up --build
 ```
 
 ### `backend/Dockerfile` (целевая структура)
-- **Stage 1 (`builder`)**: `eclipse-temurin:21-jdk-alpine`, копирует Gradle Wrapper и `build.gradle.kts`, собирает `./gradlew bootJar --no-daemon`.
-- **Stage 2 (`runtime`)**: `eclipse-temurin:21-jre-alpine`, непривилегированный пользователь, копирует `app.jar`, открывает порт `8080`, запускает `java -jar /app/app.jar`.
+- **Stage 1 (`builder`)**: `eclipse-temurin:17-jdk-alpine`, копирует Gradle Wrapper и `build.gradle.kts`, собирает `./gradlew bootJar --no-daemon`.
+- **Stage 2 (`runtime`)**: `eclipse-temurin:17-jre-alpine`, непривилегированный пользователь, копирует `app.jar`, открывает порт `8080`, запускает `java -jar /app/app.jar`.
 
 ### `backend/docker-compose.yml`
 ```yaml
@@ -237,4 +237,4 @@ finapp:
    - `detekt` — проверка правил качества и архитектуры Kotlin по `../config/detekt/detekt.yml` (`maxIssues: 0`).
 4. **GitHub Actions (`.github/workflows/ci.yml`)**:
    - Триггеры: `push` и `pull_request`.
-   - Job `backend` на `ubuntu-latest` (JDK 21 Temurin + кэш Gradle + встроенный Docker для Testcontainers) запускает `./gradlew ktlintCheck detekt test` в рабочем каталоге `backend/`.
+   - Job `backend` на `ubuntu-latest` (JDK 17 Temurin + кэш Gradle + встроенный Docker для Testcontainers) запускает `./gradlew ktlintCheck detekt test` в рабочем каталоге `backend/`.
