@@ -1,0 +1,303 @@
+# 01. Доменная модель и база данных
+
+## 1. Доменные сущности и бизнес-правила
+
+### 1.1. Профиль (`Profile`)
+Локальный пользовательский профиль без пароля и токенов. Вся изоляция данных строится по `profile_id`.
+- `id`: `UUID` (первичный ключ).
+- `name`: `VARCHAR(100)` (не пустое, например `"Алексей (Демо)"`, `"Пустой профиль"`).
+- `currency`: `CHAR(3)`, фиксированное значение `"RUB"` (единая базовая валюта приложения).
+- `createdAt`: `TIMESTAMPTZ`.
+
+**Правило инициализации**:
+- При первом запуске (если таблица `profiles` пуста) автоматически создаются ровно 2 профиля с детерминированными UUID для удобства разработки и тестирования:
+  - **Профиль 1**: `11111111-1111-1111-1111-111111111111` — заполнен счетами, категориями, правилами, бюджетами и **200+ операциями за последние 6 месяцев**.
+  - **Профиль 2**: `22222222-2222-2222-2222-222222222222` — чистый профиль (0 счетов, 0 операций, 0 бюджетов; содержит только системные fallback-категории `"Прочее"` и `"Прочие доходы"` или базовый набор категорий без операций — см. раздел 4).
+
+---
+
+### 1.2. Счёт (`Account`)
+Финансовый счёт внутри профиля.
+- `id`: `UUID`.
+- `profileId`: `UUID` -> `profiles(id)`.
+- `name`: `VARCHAR(100)` (уникальное в рамках `profile_id` без учёта регистра среди неархивных счетов).
+- `type`: enum `AccountType`:
+  - `CARD` — дебетовая карта
+  - `CASH` — наличные
+  - `SAVINGS` — накопительный счёт / вклад
+  - `CREDIT` — кредитная карта (допускает отрицательный баланс)
+- `balance`: `NUMERIC(19, 2)` — текущий баланс счёта в `RUB`.
+- `createdAt`: `TIMESTAMPTZ`.
+
+**Инварианты счетов**:
+- Начальный баланс при создании счёта задаётся напрямую в `balance` (по умолчанию `0.00`).
+- Изменение `balance` происходит **только** через:
+  1. Создание/изменение/удаление операции или импорт CSV (атомарно в одной SQL-транзакции с записью в `transactions`).
+  2. Явную корректировку/создание счёта (редактирование счёта меняет только `name` и `type`; прямое изменение баланса возможно только через создание корректирующей операции или явное указание начального баланса при создании, чтобы история операций сходилась с балансом).
+- Удаление счёта:
+  - Если у счёта есть хотя бы одна операция (в `account_id` или `target_account_id`), удаление запрещено с ошибкой `409 Conflict` (`ACCOUNT_HAS_TRANSACTIONS`). Если операций нет — счёт удаляется физически.
+
+---
+
+### 1.3. Категория (`Category`) и Постоянный месячный бюджет
+Плоский список категорий внутри профиля.
+- `id`: `UUID`.
+- `profileId`: `UUID` -> `profiles(id)`.
+- `name`: `VARCHAR(80)` (уникальное в рамках `(profile_id, type)` без учёта регистра).
+- `type`: enum `CategoryType`: `INCOME` | `EXPENSE`.
+- `color`: `VARCHAR(7)` — HEX-цвет для UI и диаграмм (например, `#4CAF50`).
+- `icon`: `VARCHAR(50)` — строковый идентификатор иконки Material (например, `shopping_cart`, `restaurant`).
+- `isSystem`: `BOOLEAN` — системная категория (`true` для `"Прочее"` (`EXPENSE`) и `"Прочие доходы"` (`INCOME`)).
+- `monthlyLimit`: `NUMERIC(19, 2)` nullable — **единый постоянный месячный лимит бюджета** на категорию:
+  - Применимо только для `type = EXPENSE` (для `INCOME` всегда `NULL`, при попытке задать не-`NULL` для `INCOME` возвращается `400 Bad Request`).
+  - Значение `NULL` означает, что бюджет для данной категории не установлен.
+  - Если задано (`> 0.00`), действует автоматически для любого выбранного месяца `YYYY-MM` до момента изменения/сброса.
+- `createdAt`: `TIMESTAMPTZ`.
+
+**Инварианты категорий**:
+- Системные категории (`is_system = true`) нельзя удалить или переименовать (`409 Conflict` / `400 Bad Request`).
+- При удалении обычной категории, на которую ссылаются операции, система либо:
+  - отклоняет удаление с `409 Conflict` (`CATEGORY_IN_USE`), если пользователь не передал параметр переназначения, либо
+  - (рекомендуемо) поддерживает необязательный `reassignToCategoryId` того же `type` (по умолчанию — системная категория `"Прочее"` / `"Прочие доходы"`), атомарно перенося все операции и правила перед удалением.
+
+---
+
+### 1.4. Правило автокатегоризации (`CategoryRule`)
+Правило автоматического сопоставления описания банковской выписки с категорией при CSV-импорте.
+- `id`: `UUID`.
+- `profileId`: `UUID` -> `profiles(id)`.
+- `categoryId`: `UUID` -> `categories(id)` (при удалении категории правила удаляются каскадно `ON DELETE CASCADE`).
+- `keyword`: `VARCHAR(120)` (не пустая строка; сопоставление регистронезависимое, вхождение подстроки в `description`).
+- `direction`: enum `RuleDirection`: `EXPENSE` | `INCOME` (должно совпадать с `category.type`, валидируется на бэкенде; позволяет отдельно классифицировать списания и поступления, например слово `"Перевод"` или `"Возврат"`).
+- `priority`: `INTEGER` (меньше число = выше приоритет; по умолчанию `100`).
+- `createdAt`: `TIMESTAMPTZ`.
+
+---
+
+### 1.5. Операция (`Transaction`)
+Единица движения средств.
+- `id`: `UUID`.
+- `profileId`: `UUID` -> `profiles(id)`.
+- `type`: enum `TransactionType`: `INCOME` | `EXPENSE` | `TRANSFER`.
+- `accountId`: `UUID` -> `accounts(id)` — основной счёт (для `INCOME` — куда зачислено; для `EXPENSE` — откуда списано; для `TRANSFER` — **счёт списания**).
+- `targetAccountId`: `UUID` nullable -> `accounts(id)` — **счёт зачисления** (обязателен и не равен `accountId` при `type = TRANSFER`; строго `NULL` при `INCOME` и `EXPENSE`).
+- `categoryId`: `UUID` nullable -> `categories(id)` — обязателен при `INCOME` и `EXPENSE` (тип категории должен совпадать с типом операции); строго `NULL` при `TRANSFER`.
+- `amount`: `NUMERIC(19, 2)` — строго положительная величина (`> 0.00`). Знак операции определяется полем `type`.
+- `occurredOn`: `DATE` — дата операции в локальном календарном представлении (`YYYY-MM-DD`, соответствует формату даты в CSV).
+- `description`: `VARCHAR(500)` — описание / комментарий (может быть пустым для ручных операций, но хранится как `""` или trimmed строка).
+- `source`: enum `TransactionSource`: `MANUAL` | `CSV_IMPORT`.
+- `importBatchId`: `UUID` nullable -> `import_batches(id)`.
+- `createdAt`: `TIMESTAMPTZ`.
+- `updatedAt`: `TIMESTAMPTZ`.
+
+**Влияние операций на баланс счёта**:
+- `INCOME`: `account.balance += amount`
+- `EXPENSE`: `account.balance -= amount`
+- `TRANSFER`: `account.balance -= amount`, `targetAccount.balance += amount`
+
+При редактировании или удалении операции в одной транзакции сначала откатывается старое влияние на балансы, затем (при редактировании) применяется новое.
+
+---
+
+### 1.6. Пакет импорта (`ImportBatch`)
+Журнал импортированных CSV-файлов для аудита и диагностики.
+- `id`: `UUID`.
+- `profileId`: `UUID` -> `profiles(id)`.
+- `accountId`: `UUID` -> `accounts(id)`.
+- `fileName`: `VARCHAR(255)`.
+- `totalRows`: `INTEGER` — всего валидных строк операций в файле.
+- `importedCount`: `INTEGER` — сколько реально вставлено.
+- `skippedDuplicatesCount`: `INTEGER` — сколько пропущено как уже существующие.
+- `autoCategorizedCount`: `INTEGER` — сколько попало в категорию по правилам (не в fallback).
+- `uncategorizedCount`: `INTEGER` — сколько попало в `"Прочее"` / `"Прочие доходы"`.
+- `createdAt`: `TIMESTAMPTZ`.
+
+---
+
+## 2. Схема PostgreSQL и миграции Flyway
+
+Все таблицы создаются в схеме `public` через версионированные SQL-миграции Flyway:
+- `V1__init_schema.sql` — таблицы, ограничения `CHECK`, внешние ключи, индексы.
+- `V2__seed_profiles.sql` (или программный `ApplicationRunner` — см. раздел 4) — базовое заполнение.
+
+### Полный DDL (`V1__init_schema.sql`)
+
+```sql
+CREATE TABLE profiles (
+    id          UUID PRIMARY KEY,
+    name        VARCHAR(100) NOT NULL,
+    currency    CHAR(3)      NOT NULL DEFAULT 'RUB' CHECK (currency = 'RUB'),
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE accounts (
+    id          UUID PRIMARY KEY,
+    profile_id  UUID           NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    name        VARCHAR(100)   NOT NULL,
+    type        VARCHAR(20)    NOT NULL CHECK (type IN ('CARD', 'CASH', 'SAVINGS', 'CREDIT')),
+    balance     NUMERIC(19, 2) NOT NULL DEFAULT 0.00,
+    created_at  TIMESTAMPTZ    NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX uq_accounts_profile_name_ci
+    ON accounts (profile_id, LOWER(name));
+
+CREATE TABLE categories (
+    id             UUID PRIMARY KEY,
+    profile_id     UUID           NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    name           VARCHAR(80)    NOT NULL,
+    type           VARCHAR(20)    NOT NULL CHECK (type IN ('INCOME', 'EXPENSE')),
+    color          VARCHAR(7)     NOT NULL,
+    icon           VARCHAR(50)    NOT NULL,
+    is_system      BOOLEAN        NOT NULL DEFAULT FALSE,
+    monthly_limit  NUMERIC(19, 2) NULL CHECK (monthly_limit IS NULL OR monthly_limit > 0),
+    created_at     TIMESTAMPTZ    NOT NULL DEFAULT now(),
+    CONSTRAINT chk_category_limit_only_expense
+        CHECK (type = 'EXPENSE' OR monthly_limit IS NULL)
+);
+
+CREATE UNIQUE INDEX uq_categories_profile_type_name_ci
+    ON categories (profile_id, type, LOWER(name));
+
+CREATE TABLE category_rules (
+    id           UUID PRIMARY KEY,
+    profile_id   UUID         NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    category_id  UUID         NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    keyword      VARCHAR(120) NOT NULL,
+    direction    VARCHAR(20)  NOT NULL CHECK (direction IN ('INCOME', 'EXPENSE')),
+    priority     INTEGER      NOT NULL DEFAULT 100,
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_category_rules_profile_dir_prio
+    ON category_rules (profile_id, direction, priority ASC, created_at ASC);
+
+CREATE TABLE import_batches (
+    id                       UUID PRIMARY KEY,
+    profile_id               UUID         NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    account_id               UUID         NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+    file_name                VARCHAR(255) NOT NULL,
+    total_rows               INTEGER      NOT NULL,
+    imported_count           INTEGER      NOT NULL,
+    skipped_duplicates_count INTEGER      NOT NULL,
+    auto_categorized_count   INTEGER      NOT NULL,
+    uncategorized_count      INTEGER      NOT NULL,
+    created_at               TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE transactions (
+    id                UUID PRIMARY KEY,
+    profile_id        UUID           NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    type              VARCHAR(20)    NOT NULL CHECK (type IN ('INCOME', 'EXPENSE', 'TRANSFER')),
+    account_id        UUID           NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+    target_account_id UUID           NULL     REFERENCES accounts(id) ON DELETE RESTRICT,
+    category_id       UUID           NULL     REFERENCES categories(id) ON DELETE RESTRICT,
+    amount            NUMERIC(19, 2) NOT NULL CHECK (amount > 0),
+    occurred_on       DATE           NOT NULL,
+    description       VARCHAR(500)   NOT NULL DEFAULT '',
+    source            VARCHAR(20)    NOT NULL DEFAULT 'MANUAL' CHECK (source IN ('MANUAL', 'CSV_IMPORT')),
+    import_batch_id   UUID           NULL     REFERENCES import_batches(id) ON DELETE SET NULL,
+    created_at        TIMESTAMPTZ    NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ    NOT NULL DEFAULT now(),
+    CONSTRAINT chk_tx_transfer_integrity CHECK (
+        (type = 'TRANSFER' AND target_account_id IS NOT NULL AND target_account_id <> account_id AND category_id IS NULL)
+        OR
+        (type IN ('INCOME', 'EXPENSE') AND target_account_id IS NULL AND category_id IS NOT NULL)
+    )
+);
+
+-- Индексы для быстрых выборок списка операций, месячных отчётов и дедупликации CSV
+CREATE INDEX idx_tx_profile_date
+    ON transactions (profile_id, occurred_on DESC, created_at DESC);
+
+CREATE INDEX idx_tx_account_date
+    ON transactions (account_id, occurred_on DESC);
+
+CREATE INDEX idx_tx_target_account_date
+    ON transactions (target_account_id, occurred_on DESC)
+    WHERE target_account_id IS NOT NULL;
+
+CREATE INDEX idx_tx_dedup_lookup
+    ON transactions (account_id, occurred_on, type, amount);
+```
+
+---
+
+## 3. Расчётная логика отчётов и бюджетов
+
+### 3.1. Месячный бюджет (`GET /api/v1/budgets?month=YYYY-MM`)
+- Период: с 1-го по последний день месяца `YYYY-MM` включительно (`occurred_on >= startOfMonth AND occurred_on <= endOfMonth`).
+- Выборка: все категории профиля с `type = 'EXPENSE'`, у которых `monthly_limit IS NOT NULL` (плюс опционально `includeUnbudgeted=true` для отображения категорий без лимита).
+- `spent`: сумма `amount` операций с `type = 'EXPENSE'` по данной категории за период `YYYY-MM` по всем счетам профиля (`TRANSFER` не участвуют).
+- `remaining`: `monthlyLimit - spent` (может быть отрицательным при перерасходе).
+- `percentUsed`: `(spent / monthlyLimit) * 100`, округление до 1 знака (`HALF_UP`).
+- `status`:
+  - `OK`: `percentUsed < 80.0`
+  - `WARNING`: `80.0 <= percentUsed <= 100.0`
+  - `EXCEEDED`: `percentUsed > 100.0`
+
+### 3.2. Отчёт за месяц (`GET /api/v1/reports/monthly?month=YYYY-MM&accountId=...`)
+- По умолчанию агрегирует все счета профиля; если передан `accountId`, фильтрует операции `account_id = :accountId` (при этом `TRANSFER` по-прежнему **исключаются** из доходов и расходов!).
+- Метрики верхнего уровня:
+  - `totalIncome`: сумма `INCOME` за месяц.
+  - `totalExpense`: сумма `EXPENSE` за месяц.
+  - `netCashflow`: `totalIncome - totalExpense`.
+  - `transfersVolume` (информационно, отдельно от доходов/расходов): сумма `TRANSFER`, затронувших выбранный фильтр, либо общее количество переводов (чтобы пользователь видел движение между счетами без искажения доходов/расходов).
+- Разбивка по категориям (`expenseBreakdown` и `incomeBreakdown`):
+  - `categoryId`, `categoryName`, `color`, `icon`
+  - `amount`: сумма операций в этой категории за месяц
+  - `sharePercent`: `(amount / totalByType) * 100` (если `totalByType == 0`, то `0.0`)
+  - `monthlyLimit`: `category.monthlyLimit` (для `EXPENSE`, nullable)
+  - `budgetPercentUsed`: вычисляется относительно лимита (только при отсутствии фильтра по одному счёту или с пометкой, что бюджет общепрофильный)
+  - Сортировка категорий в разбивке: по убыванию `amount`.
+
+---
+
+## 4. Спецификация предзаполненных данных (Seed Data)
+
+Сидирование выполняется идемпотентным `SeedDataInitializer` при старте бэкенда (если таблица `profiles` пуста; можно также предусмотреть профиль Spring `seed` включённый по умолчанию).
+
+### 4.1. Профиль 1: «Основной (Демо)» — `11111111-1111-1111-1111-111111111111`
+- **Счета (3 шт.)**:
+  1. `Основная карта` (`CARD`)
+  2. `Наличные` (`CASH`)
+  3. `Накопительный счёт` (`SAVINGS`)
+- **Категории**:
+  - Расходные (в т.ч. системная):
+    - `Продукты` (лимит `25000.00`)
+    - `Кафе и рестораны` (лимит `10000.00`)
+    - `Транспорт` (лимит `6000.00`)
+    - `Жильё и ЖКХ` (лимит `35000.00`)
+    - `Здоровье` (лимит `7000.00`)
+    - `Подписки и связь` (лимит `3000.00`)
+    - `Покупки и одежда` (лимит `12000.00`)
+    - `Развлечения` (лимит `8000.00`)
+    - `Прочее` (`is_system = true`, без лимита)
+  - Доходные (в т.ч. системная):
+    - `Зарплата`
+    - `Фриланс / Подработка`
+    - `Кэшбэк и проценты`
+    - `Прочие доходы` (`is_system = true`)
+- **Правила автокатегоризации** (~15–20 правил):
+  - `пятерочка`, `магнит`, `перекресток`, `вкусвилл`, `лента` -> `Продукты`
+  - `кофе`, `starbucks`, `шоколадница`, `бургер`, `пицца`, `кафе` -> `Кафе и рестораны`
+  - `яндекс такси`, `метро`, `аэрофлот`, `ржд`, `азс`, `бензин` -> `Транспорт`
+  - `жкх`, `аренда`, `интернет`, `мособл` -> `Жильё и ЖКХ`
+  - `аптека`, `клиника`, `стоматолог` -> `Здоровье`
+  - `мтс`, `билайн`, `яндекс плюс`, `подписка` -> `Подписки и связь`
+  - `ozon`, `wildberries`, `lamoda`, `dns` -> `Покупки и одежда`
+  - `кино`, `театр`, `steam` -> `Развлечения`
+  - `зарплата`, `аванс` (`INCOME`) -> `Зарплата`
+  - `кэшбэк`, `проценты` (`INCOME`) -> `Кэшбэк и проценты`
+- **Операции за последние 6 месяцев (`>= 220` операций)**:
+  - Генерируются детерминированно (с фиксированным `Random(seed = 42)`) относительно текущей даты на момент сидирования (от `today.minusMonths(5).withDayOfMonth(1)` по `today`):
+    - Регулярные ежемесячные поступления: зарплата (2 раза в месяц — аванс и основная часть), ежемесячные проценты на накопительный счёт.
+    - Ежемесячные переводы (`TRANSFER`) с `Основная карта` на `Накопительный счёт` и снятие наличных на `Наличные`.
+    - Повседневные расходы (~35–40 операций в месяц: продукты, кофе, транспорт, ЖКХ, подписки, аптека, маркетплейсы, развлечения), включая несколько реалистичных ситуаций вроде превышения одного из бюджетов в текущем или прошлом месяце.
+  - Балансы всех 3 счетов пересчитываются точно как сумма стартовых балансов + сгенерированных операций, чтобы данные были на 100% согласованы.
+
+### 4.2. Профиль 2: «Чистый профиль» — `22222222-2222-2222-2222-222222222222`
+- **Счета**: 0 (пусто).
+- **Операции**: 0 (пусто).
+- **Бюджеты**: все лимиты `NULL`.
+- **Категории**: только системные fallback-категории `Прочее` (`EXPENSE`, `is_system = true`) и `Прочие доходы` (`INCOME`, `is_system = true`), чтобы пользователь мог сразу создать первый счёт и импортировать CSV или добавлять свои категории с нуля.
