@@ -1,0 +1,61 @@
+#!/bin/sh
+# Pre-commit hook running linter validation, detekt checks, and test suites
+# for both backend and android subprojects.
+
+set -eu
+
+echo "[pre-commit] Started"
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+cd "$REPO_ROOT"
+
+STAGED_KOTLIN_FILES=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)
+if [ -n "$STAGED_KOTLIN_FILES" ]; then
+    echo "[pre-commit] Staged Kotlin files:"
+    printf '%s\n' "$STAGED_KOTLIN_FILES" | sed 's/^/  - /'
+fi
+
+is_windows_shell() {
+    case "$(uname -s 2>/dev/null || echo unknown)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+run_gradle_tasks() {
+    subproject="$1"
+    shift
+
+    subproject_dir="$REPO_ROOT/$subproject"
+    has_bat=0
+    has_sh=0
+
+    [ -f "$subproject_dir/gradlew.bat" ] && has_bat=1
+    [ -f "$subproject_dir/gradlew" ] && has_sh=1
+
+    if [ "$has_bat" -eq 0 ] && [ "$has_sh" -eq 0 ]; then
+        echo "[pre-commit] WARN: $subproject/gradlew(.bat) not found yet; skipping $subproject checks."
+        return 0
+    fi
+
+    echo "[pre-commit] Running checks in $subproject/: $*"
+    if is_windows_shell && [ "$has_bat" -eq 1 ]; then
+        if ! (cd "$subproject_dir" && cmd.exe //c gradlew.bat --console=plain "$@"); then
+            echo "[pre-commit] ERROR: $subproject checks failed ($*). Commit aborted."
+            return 1
+        fi
+    elif [ "$has_sh" -eq 1 ]; then
+        if ! (cd "$subproject_dir" && sh ./gradlew --console=plain "$@"); then
+            echo "[pre-commit] ERROR: $subproject checks failed ($*). Commit aborted."
+            return 1
+        fi
+    else
+        echo "[pre-commit] ERROR: No runnable Gradle wrapper found in $subproject/ for this OS."
+        return 1
+    fi
+}
+
+run_gradle_tasks "backend" ktlintCheck detekt test
+run_gradle_tasks "android" ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest
+
+echo "[pre-commit] All configured checks passed."

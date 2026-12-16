@@ -13,6 +13,7 @@
 - **Документация API**: `org.springdoc:springdoc-openapi-starter-webmvc-ui` (Swagger UI: `http://localhost:8080/swagger-ui.html`)
 - **Логирование**: SLF4J / Logback (стандартный Spring Boot)
 - **Тестирование**: JUnit 5, MockK, Spring Boot Test (`MockMvc`), **Testcontainers (PostgreSQL)**
+- **Линтер и статический анализ**: `org.jlleitschuh.gradle.ktlint` (`ktlintCheck`, правила в корневом `.editorconfig`) и `io.gitlab.arturbosch.detekt` (`detekt`, общий конфиг `../config/detekt/detekt.yml`, `buildUponDefaultConfig = true`, `warningsAsErrors = true`)
 
 ---
 
@@ -178,3 +179,6 @@ finapp:
      - повторный импорт того же файла -> `importedCount = 0`, `skippedDuplicatesCount = N`, баланс не изменился;
      - импорт пересекающейся расширенной выписки -> вставляются только недостающие операции.
    - `BudgetAndReportIntegrationTest`: исключение `TRANSFER` из доходов/расходов отчёта и бюджета, корректность расчёта `sharePercent`, `WARNING` (`>= 80%`) и `EXCEEDED` (`> 100%`), фильтр по `accountId`.
+3. **Линтер и статический анализ (`.\gradlew.bat ktlintCheck detekt test`)**:
+   - `ktlintCheck` — проверка форматирования Kotlin-кода по корневому `.editorconfig`.
+   - `detekt` — проверка правил качества и архитектуры Kotlin по `../config/detekt/detekt.yml` (`maxIssues: 0`).

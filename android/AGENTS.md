@@ -30,5 +30,5 @@
 
 Обязательная проверка из директории `android/` после любых изменений:
 ```powershell
-.\gradlew.bat compileDebugKotlin testDebugUnitTest
+.\gradlew.bat ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest
 ```

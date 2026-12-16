@@ -53,7 +53,8 @@
 
 ## 6. Обязательные проверки (Quality Gates)
 
-Перед завершением задачи прогони проверки в затронутых подпроектах (0 упавших и 0 пропущенных/отключённых тестов):
-- `backend/`: `.\gradlew.bat test` (включая интеграционные тесты на Testcontainers PostgreSQL).
-- `android/`: `.\gradlew.bat compileDebugKotlin testDebugUnitTest`.
+Перед завершением задачи прогони проверки в затронутых подпроектах (0 упавших и 0 пропущенных/отключённых тестов, без ошибок линтера и `detekt`):
+- `backend/`: `.\gradlew.bat ktlintCheck detekt test` (включая интеграционные тесты на Testcontainers PostgreSQL).
+- `android/`: `.\gradlew.bat ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest`.
+- Автоматический pre-commit hook: `.githooks/pre-commit` (активируется командой `git config core.hooksPath .githooks`).
 - В отчёте указывай только реально проверенные файлы, символы и результаты команд после финальных правок.

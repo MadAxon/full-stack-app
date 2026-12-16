@@ -10,6 +10,7 @@
 - **Сеть**: **Ktor Client** (`ktor-client-okhttp`, `ktor-client-content-negotiation`, `ktor-serialization-kotlinx-json`, `ktor-client-logging`) + `kotlinx-serialization-json`
 - **Локальные настройки**: Jetpack **DataStore Preferences** (`serverUrl`, `activeProfileId`) — **без Room**, стратегия **online-first**
 - **Форматирование**: `BigDecimal` + `NumberFormat.getCurrencyInstance(Locale("ru", "RU"))` для отображения `₽`
+- **Линтеры и статический анализ**: `org.jlleitschuh.gradle.ktlint` (`ktlintCheck`, правила в корневом `.editorconfig`), **Android Lint** (`lintDebug`, `abortOnError = true`) и `io.gitlab.arturbosch.detekt` (`detekt`, общий конфиг `../config/detekt/detekt.yml`, `buildUponDefaultConfig = true`, `warningsAsErrors = true`)
 
 ---
 
@@ -154,3 +155,7 @@ android/app/src/main/java/com/finapp/
    - Отображение списка счетов и empty state для пустого профиля.
    - Валидация формы создания операции (кнопка сохранения заблокирована при пустой/нулевой сумме, скрытие поля категории в режиме `Перевод`).
    - Отображение цветовых статусов бюджета (`OK`, `WARNING`, `EXCEEDED`) и результата импорта CSV.
+3. **Линтеры и статический анализ (`.\gradlew.bat ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest`)**:
+   - `ktlintCheck` — проверка стиля Kotlin/Compose по корневому `.editorconfig` (с учётом `@Composable`).
+   - `lintDebug` — Android Lint (`abortOnError = true`, включая проверку ресурсов и безопасности).
+   - `detekt` — статический анализ по `../config/detekt/detekt.yml` (`maxIssues: 0`).

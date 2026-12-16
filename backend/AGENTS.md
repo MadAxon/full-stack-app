@@ -31,5 +31,5 @@
 - Локальная БД: `docker compose up -d` | Сервер (`0.0.0.0:8080`): `.\gradlew.bat bootRun`.
 - **Обязательная проверка после изменений** (требуется запущенный Docker для Testcontainers):
   ```powershell
-  .\gradlew.bat test
+  .\gradlew.bat ktlintCheck detekt test
   ```
