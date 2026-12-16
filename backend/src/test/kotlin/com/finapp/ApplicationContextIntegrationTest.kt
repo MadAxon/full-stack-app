@@ -1,6 +1,5 @@
 package com.finapp
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import com.finapp.config.OpenApiConfig
 import io.swagger.v3.oas.models.OpenAPI
 import java.math.BigDecimal
@@ -12,9 +11,6 @@ import org.springframework.jdbc.core.simple.JdbcClient
 class ApplicationContextIntegrationTest : IntegrationTestBase() {
     @Autowired
     private lateinit var jdbcClient: JdbcClient
-
-    @Autowired
-    private lateinit var objectMapper: ObjectMapper
 
     @Autowired
     private lateinit var openApi: OpenAPI
