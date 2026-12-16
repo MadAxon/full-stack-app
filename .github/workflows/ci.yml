@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (ktlint, detekt, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check backend Gradle wrapper
+        id: check
+        run: |
+          if [ -f ./gradlew ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::backend/gradlew not found yet; skipping backend checks."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 21
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        if: steps.check.outputs.exists == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run backend checks and tests
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --console=plain ktlintCheck detekt test
+
+  android:
+    name: Android (ktlint, lintDebug, detekt, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check android Gradle wrapper
+        id: check
+        run: |
+          if [ -f ./gradlew ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::android/gradlew not found yet; skipping android checks."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 21
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        if: steps.check.outputs.exists == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        if: steps.check.outputs.exists == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run android checks and unit tests
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --console=plain ktlintCheck lintDebug detekt compileDebugKotlin testDebugUnitTest
