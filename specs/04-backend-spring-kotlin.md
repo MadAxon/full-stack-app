@@ -5,12 +5,12 @@
 - **Язык**: Kotlin `2.1.x` / JDK `21` (Toolchain 21)
 - **Фреймворк**: Spring Boot `3.4.x` (Gradle Kotlin DSL `build.gradle.kts`)
 - **Web**: Spring Web MVC (`spring-boot-starter-web`), `spring-boot-starter-validation`
-- **JSON**: `jackson-module-kotlin` (сериализация `BigDecimal` как строки с `scale = 2` через кастомный сериализатор `MoneySerializer` или настройка `@JsonFormat(shape = STRING)` / value class `Money`)
-- **Доступ к БД**: **Spring Data JDBC** (`spring-boot-starter-data-jdbc`) + PostgreSQL JDBC driver — без JPA/Hibernate, без lazy-loading и кэша первого уровня, с явными SQL-агрегациями через `JdbcClient` / `@Query`.
+- **JSON**: `jackson-module-kotlin` (кастомный сериализатор/десериализатор `BigDecimal` ↔ decimal-строка с `scale = 2`, например `"1250.00"`)
+- **Доступ к БД**: **Spring Data JDBC** (`spring-boot-starter-data-jdbc`) + PostgreSQL JDBC driver — без JPA/Hibernate, без lazy-loading и кэша первого уровня, с явными SQL-агрегациями через `JdbcClient`.
 - **Миграции БД**: Flyway (`flyway-core`, `flyway-database-postgresql`)
 - **БД**: PostgreSQL `16` (запускается через Docker Compose)
-- **CSV-парсинг**: `com.github.doyaaaaaken:kotlin-csv-jvm` (или `org.apache.commons:commons-csv`)
-- **Документация API**: `org.springdoc:springdoc-openapi-starter-webmvc-ui` (Swagger UI доступен локально по `http://localhost:8080/swagger-ui.html`)
+- **CSV-парсинг**: `org.apache.commons:commons-csv`
+- **Документация API**: `org.springdoc:springdoc-openapi-starter-webmvc-ui` (Swagger UI: `http://localhost:8080/swagger-ui.html`)
 - **Логирование**: SLF4J / Logback (стандартный Spring Boot)
 - **Тестирование**: JUnit 5, MockK, Spring Boot Test (`MockMvc`), **Testcontainers (PostgreSQL)**
 
@@ -38,7 +38,7 @@ backend/
     │   │   │   ├── ProfileEntity.kt
     │   │   │   ├── ProfileRepository.kt
     │   │   │   ├── ProfileController.kt
-    │   │   │   └── SeedDataInitializer.kt         # Сидирование 2 профилей (200+ ops и пустой)
+    │   │   │   └── SeedDataInitializer.kt         # Сидирование 2 профилей (>= 220 ops и пустой)
     │   │   ├── account/
     │   │   │   ├── AccountEntity.kt
     │   │   │   ├── AccountRepository.kt
@@ -84,17 +84,15 @@ backend/
 ## 3. Ключевые технические детали реализации
 
 ### 3.1. Обработка `X-Profile-Id`
-- Реализуется через `OncePerRequestFilter` (`ProfileContextFilter`) или `HandlerInterceptor` + `HandlerMethodArgumentResolver` (например, `@CurrentProfile profileId: UUID`):
+- Реализуется через `OncePerRequestFilter` (`ProfileContextFilter`):
   - Пропускает `GET /api/v1/profiles`, `/swagger-ui/**`, `/v3/api-docs/**`, `/actuator/health`.
   - Для остальных путей `/api/v1/**`: читает заголовок `X-Profile-Id`, парсит `UUID.fromString`, проверяет существование профиля в `ProfileRepository.existsById(profileId)`.
-  - При отсутствии/ошибке возвращает JSON `ErrorResponse` со статусом `400` или `404` ещё до контроллера (или передаёт в `HandlerExceptionResolver`).
+  - При отсутствии/ошибке возвращает JSON `ErrorResponse` со статусом `400` (`MISSING_PROFILE_HEADER` / `INVALID_UUID`) или `404` (`PROFILE_NOT_FOUND`).
 
 ### 3.2. Особенности Spring Data JDBC
-- В отличие от JPA, в Spring Data JDBC таблицы маппятся на простые `data class` с `@Table("...")` и `@Id`.
-- Поскольку `UUID` генерируются приложением (`UUID.randomUUID()`), чтобы Spring Data JDBC корректно выполнял `INSERT` вместо `UPDATE` при `save(entity)` с заранее заданным `id`:
-  - либо сущности реализуют `Persistable<UUID>` с `@Transient private var isNewEntity: Boolean = true`,
-  - либо вставка выполняется явно через `JdbcAggregateTemplate.insert(entity)` / `JdbcClient` (рекомендуется для максимальной прозрачности).
-- Сложные запросы (динамическая фильтрация операций по `accountId`, `categoryId`, `type`, `dateFrom`, `dateTo`, `search`, агрегация отчёта за месяц и расчёт трат по категориям) реализуются через Spring `JdbcClient` с именованными параметрами — это даёт чистый типобезопасный SQL без лишних запросов (N+1 отсутствует по дизайну).
+- Таблицы маппятся на простые `data class` с `@Table("...")` и `@Id`.
+- Поскольку `UUID` генерируются приложением (`UUID.randomUUID()`), вставка новых записей выполняется явно через `JdbcAggregateTemplate.insert(entity)` или `JdbcClient` (чтобы Spring Data JDBC не выполнял `UPDATE` вместо `INSERT`).
+- Динамическая фильтрация операций, агрегация месячного отчёта и расчёт бюджетов реализуются через `JdbcClient` с именованными параметрами (без N+1 запросов).
 
 ### 3.3. Целостность балансов и блокировки
 - Любая операция, меняющая баланс (`createTransaction`, `updateTransaction`, `deleteTransaction`, `importCsv`):
@@ -173,7 +171,7 @@ finapp:
    - `CsvStatementParserTest`: UTF-8 BOM, разделитель `;`, кавычки с `;`, некорректная дата, сумма `0.00`, лишние колонки, пустой файл.
    - `CategoryAutoMatcherTest`: порядок приоритетов правил, регистронезависимость, совпадение направления `INCOME`/`EXPENSE`, fallback на `"Прочее"` / `"Прочие доходы"`.
 2. **Integration-тесты (Testcontainers + PostgreSQL + MockMvc)**:
-   - `SeedDataIntegrationTest`: проверка наличия ровно 2 профилей; у Профиля 1 `>= 200` операций за 6 месяцев и согласованные балансы; у Профиля 2 — 0 счетов и 0 операций.
+   - `SeedDataIntegrationTest`: проверка наличия ровно 2 профилей; у Профиля 1 `>= 220` операций за 6 месяцев и согласованные балансы; у Профиля 2 — 0 счетов и 0 операций.
    - `TransactionBalanceIntegrationTest`: создание/редактирование/удаление `INCOME`, `EXPENSE`, `TRANSFER`, проверка изоляции профилей (`404` при чужом `X-Profile-Id`), проверка `409` при удалении счёта с операциями.
    - `CsvDeduplicationIntegrationTest`:
      - импорт файла с двумя одинаковыми покупками в один день -> сохраняются обе (2 записи, баланс уменьшен на 2x);

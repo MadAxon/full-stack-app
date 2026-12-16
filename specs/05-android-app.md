@@ -5,10 +5,10 @@
 - **Язык**: Kotlin `2.1.x`
 - **SDK**: `minSdk = 26` (Android 8.0, нативный `java.time.*`), `compileSdk = 35`, `targetSdk = 35`
 - **UI**: **Jetpack Compose** + **Material 3** (`material3`, `material-icons-extended`), Compose Navigation (`navigation-compose`)
-- **Графики**: **Compose Canvas** (кастомная кольцевая диаграмма / горизонтальные полосы прогресса без тяжёлых сторонних зависимостей, либо библиотека **Vico** для столбчатых/линейных графиков)
+- **Графики**: **Compose Canvas** (кольцевая диаграмма и горизонтальные полосы прогресса без сторонних зависимостей)
 - **DI**: **Koin** (`koin-android`, `koin-androidx-compose`) — лёгкий DI без кодогенерации
 - **Сеть**: **Ktor Client** (`ktor-client-okhttp`, `ktor-client-content-negotiation`, `ktor-serialization-kotlinx-json`, `ktor-client-logging`) + `kotlinx-serialization-json`
-- **Локальные настройки**: Jetpack **DataStore Preferences** (`baseUrl`, `activeProfileId`) — **без Room**, стратегия **online-first**
+- **Локальные настройки**: Jetpack **DataStore Preferences** (`serverUrl`, `activeProfileId`) — **без Room**, стратегия **online-first**
 - **Форматирование**: `BigDecimal` + `NumberFormat.getCurrencyInstance(Locale("ru", "RU"))` для отображения `₽`
 
 ---
@@ -138,7 +138,7 @@ android/app/src/main/java/com/finapp/
 
 ### 4.6. Экран «Настройки и профили» (`SettingsScreen`)
 - **Профиль пользователя**:
-  - Список профилей с сервера (`GET /api/v1/profiles`) — радиокнопки переключения между **«Основной (Демо)»** (200+ операций) и **«Чистый профиль»**.
+  - Список профилей с сервера (`GET /api/v1/profiles`) — радиокнопки переключения между **«Основной (Демо)»** (`>= 220` операций) и **«Чистый профиль»**.
 - **Подключение к серверу**:
   - Поле ввода `Base URL` + быстрые чипы-пресеты: `Эмулятор (10.0.2.2:8080)` и `Localhost (127.0.0.1:8080)`.
   - Кнопка **«Проверить соединение»** (выполняет `GET /api/v1/profiles` и показывает статус `Подключено, найдено 2 профиля` или текст ошибки).
