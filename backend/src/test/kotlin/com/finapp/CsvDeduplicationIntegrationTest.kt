@@ -1,0 +1,183 @@
+package com.finapp
+
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.http.HttpHeaders
+import org.springframework.http.MediaType
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.mock.web.MockMultipartFile
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+
+class CsvDeduplicationIntegrationTest : IntegrationTestBase() {
+    @Autowired
+    private lateinit var jdbcClient: JdbcClient
+
+    @Test
+    fun `preserves two identical purchases in one day and skips all on re-import`() {
+        val token = registerUser("csv_dup_${randomSuffix()}")
+        val accountId = createAccount(token, "Карта", "CARD", "1000.00")
+        val coffeeCatId = createExpenseCategory(token, "Кафе")
+        createRule(token, coffeeCatId, "кофе", "EXPENSE", 10)
+
+        val csv =
+            "\uFEFFdate;amount;description\n" +
+                "2026-09-10;-180.00;Кофе\n" +
+                "2026-09-10;-180.00;Кофе\n" +
+                "2026-09-10;-500.00;Аптека\n"
+
+        uploadCsv(token, accountId, "sep.csv", csv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalRows").value(3))
+            .andExpect(jsonPath("$.importedCount").value(3))
+            .andExpect(jsonPath("$.skippedDuplicatesCount").value(0))
+            .andExpect(jsonPath("$.autoCategorizedCount").value(2))
+            .andExpect(jsonPath("$.uncategorizedCount").value(1))
+            .andExpect(jsonPath("$.newAccountBalance").value("140.00"))
+
+        uploadCsv(token, accountId, "sep.csv", csv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalRows").value(3))
+            .andExpect(jsonPath("$.importedCount").value(0))
+            .andExpect(jsonPath("$.skippedDuplicatesCount").value(3))
+            .andExpect(jsonPath("$.newAccountBalance").value("140.00"))
+
+        mockMvc.perform(get("/api/v1/imports").header(HttpHeaders.AUTHORIZATION, "Bearer $token"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].importedCount").value(0))
+            .andExpect(jsonPath("$[1].importedCount").value(3))
+    }
+
+    @Test
+    fun `overlapping statement inserts only missing operations including manual ones`() {
+        val token = registerUser("csv_ovl_${randomSuffix()}")
+        val userId = fetchUserId(token)
+        val accountId = createAccount(token, "Карта", "CARD", "1000.00")
+        val expenseCatId = fetchSystemCategoryId(userId, "EXPENSE")
+
+        // Morning manual purchase of 1 coffee
+        mockMvc.perform(
+            post("/api/v1/transactions")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """{"type":"EXPENSE","accountId":"$accountId","categoryId":"$expenseCatId",""" +
+                        """"amount":"180.00","occurredOn":"2026-09-10","description":"  Кофе  "}"""
+                )
+        ).andExpect(status().isCreated)
+
+        val extendedCsv =
+            "date;amount;description\n" +
+                "2026-09-10;-180.00;Кофе\n" +
+                "2026-09-10;-180.00;Кофе\n" +
+                "2026-09-11;2000.00;Возврат\n"
+
+        uploadCsv(token, accountId, "extended.csv", extendedCsv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalRows").value(3))
+            .andExpect(jsonPath("$.importedCount").value(2))
+            .andExpect(jsonPath("$.skippedDuplicatesCount").value(1))
+            .andExpect(jsonPath("$.newAccountBalance").value("2640.00"))
+    }
+
+    @Test
+    fun `rejects invalid CSV atomically and isolates target account by user`() {
+        val tokenA = registerUser("csv_a_${randomSuffix()}")
+        val tokenB = registerUser("csv_b_${randomSuffix()}")
+        val accountA = createAccount(tokenA, "Карта A", "CARD", "500.00")
+
+        val invalidCsv =
+            "date;amount;description\n" +
+                "2026-09-10;-100.00;Valid\n" +
+                "2026-09-11;0.00;InvalidZero\n"
+
+        uploadCsv(tokenA, accountA, "bad.csv", invalidCsv)
+            .andExpect(status().isBadRequest)
+            .andExpect(jsonPath("$.code").value("INVALID_CSV_FORMAT"))
+
+        val countTx =
+            jdbcClient
+                .sql("SELECT COUNT(*) FROM transactions WHERE account_id = :accountId")
+                .param("accountId", UUID.fromString(accountA))
+                .query(Int::class.java)
+                .single()
+        assertThat(countTx).isZero()
+
+        uploadCsv(tokenB, accountA, "hack.csv", "date;amount;description\n2026-09-10;-10.00;Test\n")
+            .andExpect(status().isNotFound)
+    }
+
+    private fun uploadCsv(token: String, accountId: String, fileName: String, content: String) = mockMvc.perform(
+        multipart("/api/v1/imports/csv")
+            .file(MockMultipartFile("file", fileName, "text/csv", content.toByteArray(StandardCharsets.UTF_8)))
+            .param("accountId", accountId)
+            .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+    )
+
+    private fun createAccount(token: String, name: String, type: String, balance: String): String {
+        val res =
+            mockMvc.perform(
+                post("/api/v1/accounts")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"name":"$name","type":"$type","initialBalance":"$balance"}""")
+            ).andExpect(status().isCreated).andReturn()
+        return objectMapper.readTree(res.response.contentAsString)["id"].asText()
+    }
+
+    private fun createExpenseCategory(token: String, name: String): UUID {
+        val res =
+            mockMvc.perform(
+                post("/api/v1/categories")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"name":"$name","type":"EXPENSE","color":"#FF9800","icon":"coffee"}""")
+            ).andExpect(status().isCreated).andReturn()
+        return UUID.fromString(objectMapper.readTree(res.response.contentAsString)["id"].asText())
+    }
+
+    private fun createRule(token: String, categoryId: UUID, keyword: String, direction: String, priority: Int) {
+        val payload =
+            """{"categoryId":"$categoryId","keyword":"$keyword","direction":"$direction","priority":$priority}"""
+        mockMvc.perform(
+            post("/api/v1/category-rules")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(payload)
+        ).andExpect(status().isCreated)
+    }
+
+    private fun registerUser(username: String): String {
+        val res =
+            mockMvc.perform(
+                post("/api/v1/auth/register")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"username":"$username","password":"secret123"}""")
+            ).andExpect(status().isCreated).andReturn()
+        return objectMapper.readTree(res.response.contentAsString)["accessToken"].asText()
+    }
+
+    private fun fetchUserId(token: String): UUID {
+        val res =
+            mockMvc.perform(get("/api/v1/auth/me").header(HttpHeaders.AUTHORIZATION, "Bearer $token"))
+                .andExpect(status().isOk)
+                .andReturn()
+        return UUID.fromString(objectMapper.readTree(res.response.contentAsString)["id"].asText())
+    }
+
+    private fun fetchSystemCategoryId(userId: UUID, type: String): UUID = jdbcClient
+        .sql("SELECT id FROM categories WHERE user_id = :userId AND type = :type AND is_system = TRUE")
+        .param("userId", userId)
+        .param("type", type)
+        .query(UUID::class.java)
+        .single()
+
+    private fun randomSuffix(): String = UUID.randomUUID().toString().take(8)
+}
