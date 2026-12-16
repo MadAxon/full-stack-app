@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: finapp-postgres
+    environment:
+      POSTGRES_DB: finapp
+      POSTGRES_USER: finapp
+      POSTGRES_PASSWORD: finapp_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - finapp_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finapp -d finapp"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: finapp-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/finapp
+      SPRING_DATASOURCE_USERNAME: finapp
+      SPRING_DATASOURCE_PASSWORD: finapp_dev_password
+      FINAPP_JWT_SECRET: finapp-local-dev-jwt-secret-key-min-32-bytes-long
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+volumes:
+  finapp_pg_data:

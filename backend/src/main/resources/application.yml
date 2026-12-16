@@ -1,0 +1,40 @@
+server:
+  port: 8080
+  address: 0.0.0.0
+
+spring:
+  application:
+    name: finapp-backend
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/finapp}
+    username: ${SPRING_DATASOURCE_USERNAME:finapp}
+    password: ${SPRING_DATASOURCE_PASSWORD:finapp_dev_password}
+  flyway:
+    enabled: true
+    clean-disabled: true
+    locations: classpath:db/migration
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+
+springdoc:
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+finapp:
+  seed:
+    enabled: true
+  jwt:
+    secret: ${FINAPP_JWT_SECRET:finapp-local-dev-jwt-secret-key-min-32-bytes-long}
+    expiration-seconds: 86400
