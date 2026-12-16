@@ -19,7 +19,8 @@ import org.springframework.web.bind.annotation.RestController
 @RequestMapping("/api/v1")
 class CategoryController(
     private val categoryService: CategoryService,
-    private val categoryRuleService: CategoryRuleService
+    private val categoryRuleService: CategoryRuleService,
+    private val budgetService: BudgetService
 ) {
     @GetMapping("/categories")
     fun getCategories(
@@ -57,6 +58,13 @@ class CategoryController(
         categoryService.deleteCategory(userId, id, reassignToCategoryId)
         return ResponseEntity.noContent().build()
     }
+
+    @GetMapping("/budgets")
+    fun getMonthlyBudget(
+        @AuthenticationPrincipal userId: UUID,
+        @RequestParam(required = false) month: String?,
+        @RequestParam(defaultValue = "false") includeUnbudgeted: Boolean
+    ): BudgetSummaryResponse = budgetService.getMonthlyBudget(userId, month, includeUnbudgeted)
 
     @GetMapping("/category-rules")
     fun getRules(@AuthenticationPrincipal userId: UUID): List<CategoryRuleDto> = categoryRuleService.getRules(userId)
