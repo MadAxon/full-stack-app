@@ -1,4 +1,26 @@
 <resources>
     <string name="app_name">Финансы</string>
     <string name="stage_one_ready">Основа приложения настроена</string>
+    <string name="auth_login_title">Вход в приложение</string>
+    <string name="auth_register_title">Регистрация</string>
+    <string name="auth_username">Имя пользователя</string>
+    <string name="auth_password">Пароль</string>
+    <string name="auth_display_name">Отображаемое имя (необязательно)</string>
+    <string name="auth_login_action">Войти</string>
+    <string name="auth_register_action">Зарегистрироваться</string>
+    <string name="auth_switch_to_register">Создать аккаунт</string>
+    <string name="auth_switch_to_login">Уже есть аккаунт? Войти</string>
+    <string name="auth_fill_demo">Заполнить демо-аккаунт</string>
+    <string name="auth_show_password">Показать</string>
+    <string name="auth_hide_password">Скрыть</string>
+    <string name="auth_server_settings">Подключение к серверу</string>
+    <string name="auth_server_url">Адрес сервера</string>
+    <string name="auth_check_connection">Проверить соединение</string>
+    <string name="auth_invalid_username">Имя пользователя должно содержать от 3 до 60 символов: латинские буквы, цифры, точку, дефис или подчёркивание.</string>
+    <string name="auth_password_required">Введите пароль.</string>
+    <string name="auth_short_password">Пароль должен содержать не менее 6 символов.</string>
+    <string name="auth_invalid_server_url">Укажите корректный адрес сервера с протоколом http или https.</string>
+    <string name="auth_health_success">Сервер доступен: %1$s</string>
+    <string name="main_stage_title">Вход выполнен. Основной раздел будет добавлен на следующем этапе.</string>
+    <string name="main_logout">Выйти</string>
 </resources>
