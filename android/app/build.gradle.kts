@@ -95,6 +95,11 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
+val detektAutoCorrectEnabled = providers.gradleProperty("detektAutoCorrect")
+    .map(String::toBoolean)
+    .getOrElse(false)
+
 tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
     jvmTarget = "17"
+    autoCorrect = detektAutoCorrectEnabled
 }

@@ -84,8 +84,13 @@ configurations.matching { it.name == "detekt" }.all {
     }
 }
 
+val detektAutoCorrectEnabled = providers.gradleProperty("detektAutoCorrect")
+    .map(String::toBoolean)
+    .getOrElse(false)
+
 tasks.withType<Detekt>().configureEach {
     jvmTarget = "17"
+    autoCorrect = detektAutoCorrectEnabled
 }
 
 tasks.withType<Test> {
