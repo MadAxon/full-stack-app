@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ import com.finapp.core.preferences.AppPreferencesRepository
 import com.finapp.feature.accounts.AccountsRoute
 import com.finapp.feature.auth.AuthRepository
 import com.finapp.feature.auth.AuthRoute
+import com.finapp.feature.budgets.BudgetsRoute
 import com.finapp.feature.csvimport.CsvImportRoute
 import com.finapp.feature.transactions.TransactionsRoute
 import com.finapp.ui.theme.FinAppTheme
@@ -123,6 +125,12 @@ private fun AuthAwareNavHost(preferences: AppPreferences, onOpenSettings: () -> 
                         icon = { Icon(Icons.Default.ReceiptLong, contentDescription = null) },
                         label = { Text(stringResource(R.string.transactions_screen_title)) }
                     )
+                    NavigationBarItem(
+                        selected = currentRoute == BUDGETS_ROUTE,
+                        onClick = { navController.navigate(BUDGETS_ROUTE) { launchSingleTop = true } },
+                        icon = { Icon(Icons.Default.Savings, contentDescription = null) },
+                        label = { Text(stringResource(R.string.budgets_title)) }
+                    )
                 }
             }
         }
@@ -144,6 +152,9 @@ private fun AuthAwareNavHost(preferences: AppPreferences, onOpenSettings: () -> 
                     },
                     onImportCsv = { navController.navigate(CSV_IMPORT_ROUTE) }
                 )
+            }
+            composable(BUDGETS_ROUTE) {
+                BudgetsRoute(onNavigateToSettings = onOpenSettings)
             }
             composable(CSV_IMPORT_ROUTE) {
                 CsvImportRoute(
@@ -259,6 +270,7 @@ private const val AUTH_ROUTE = "auth"
 private const val MAIN_ROUTE = "main"
 private const val TRANSACTIONS_ROUTE = "transactions"
 private const val CSV_IMPORT_ROUTE = "csv-import"
+private const val BUDGETS_ROUTE = "budgets"
 private const val TRANSACTIONS_DEFAULT_ROUTE = "transactions?accountId=&create=false"
 private const val TRANSACTIONS_PATTERN = "transactions?accountId={accountId}&create={create}"
 private const val ACCOUNT_ID_ARGUMENT = "accountId"
