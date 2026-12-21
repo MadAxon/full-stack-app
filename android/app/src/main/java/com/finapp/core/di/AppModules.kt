@@ -7,6 +7,7 @@ import com.finapp.feature.accounts.accountsFeatureModule
 import com.finapp.feature.auth.AuthRepository
 import com.finapp.feature.auth.AuthViewModel
 import com.finapp.feature.auth.KtorAuthRepository
+import com.finapp.feature.csvimport.csvImportFeatureModule
 import com.finapp.feature.transactions.transactionsFeatureModule
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
@@ -20,4 +21,4 @@ val appCoreModule = module {
     viewModelOf(::AuthViewModel)
 }
 
-val appFeatureModules = listOf(accountsFeatureModule, transactionsFeatureModule)
+val appFeatureModules = listOf(accountsFeatureModule, transactionsFeatureModule, csvImportFeatureModule)

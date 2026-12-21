@@ -46,6 +46,7 @@ import com.finapp.core.preferences.AppPreferencesRepository
 import com.finapp.feature.accounts.AccountsRoute
 import com.finapp.feature.auth.AuthRepository
 import com.finapp.feature.auth.AuthRoute
+import com.finapp.feature.csvimport.CsvImportRoute
 import com.finapp.feature.transactions.TransactionsRoute
 import com.finapp.ui.theme.FinAppTheme
 import kotlinx.coroutines.flow.map
@@ -140,7 +141,15 @@ private fun AuthAwareNavHost(preferences: AppPreferences, onOpenSettings: () -> 
                     onOpenSettings = onOpenSettings,
                     onCreateTransaction = { accountId ->
                         navController.navigate(transactionRoute(accountId, openCreate = true))
-                    }
+                    },
+                    onImportCsv = { navController.navigate(CSV_IMPORT_ROUTE) }
+                )
+            }
+            composable(CSV_IMPORT_ROUTE) {
+                CsvImportRoute(
+                    onOpenAccounts = { navController.popBackStack(MAIN_ROUTE, false) },
+                    onOpenTransactions = { accountId -> navController.navigate(transactionRoute(accountId)) },
+                    onOpenSettings = onOpenSettings
                 )
             }
             composable(
@@ -161,7 +170,8 @@ private fun AuthAwareNavHost(preferences: AppPreferences, onOpenSettings: () -> 
                     initialAccountId = entry.arguments?.getString(ACCOUNT_ID_ARGUMENT),
                     openCreateOnLaunch = entry.arguments?.getBoolean(CREATE_ARGUMENT) == true,
                     onNavigateToSettings = onOpenSettings,
-                    onNavigateToAccounts = { navController.popBackStack(MAIN_ROUTE, false) }
+                    onNavigateToAccounts = { navController.popBackStack(MAIN_ROUTE, false) },
+                    onNavigateToCsvImport = { navController.navigate(CSV_IMPORT_ROUTE) }
                 )
             }
         }
@@ -248,6 +258,7 @@ private fun transactionRoute(accountId: String?, openCreate: Boolean = false): S
 private const val AUTH_ROUTE = "auth"
 private const val MAIN_ROUTE = "main"
 private const val TRANSACTIONS_ROUTE = "transactions"
+private const val CSV_IMPORT_ROUTE = "csv-import"
 private const val TRANSACTIONS_DEFAULT_ROUTE = "transactions?accountId=&create=false"
 private const val TRANSACTIONS_PATTERN = "transactions?accountId={accountId}&create={create}"
 private const val ACCOUNT_ID_ARGUMENT = "accountId"

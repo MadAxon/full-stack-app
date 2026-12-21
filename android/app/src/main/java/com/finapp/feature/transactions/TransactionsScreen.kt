@@ -78,6 +78,7 @@ fun TransactionsRoute(
     openCreateOnLaunch: Boolean = false,
     onNavigateToSettings: () -> Unit,
     onNavigateToAccounts: () -> Unit = {},
+    onNavigateToCsvImport: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     viewModel: TransactionsViewModel = koinViewModel()
 ) {
@@ -115,6 +116,7 @@ fun TransactionsRoute(
         onSaveEditor = viewModel::onSaveEditor,
         onDeleteEditor = viewModel::onDeleteEditorTransaction,
         onCloseEditor = viewModel::onCloseEditor,
+        onOpenCsvImport = onNavigateToCsvImport,
         modifier = Modifier.fillMaxSize()
     )
 }
@@ -135,6 +137,7 @@ fun TransactionsScreen(
     onSaveEditor: () -> Unit,
     onDeleteEditor: () -> Unit,
     onCloseEditor: () -> Unit,
+    onOpenCsvImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Scaffold(
@@ -146,6 +149,9 @@ fun TransactionsScreen(
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             TransactionFiltersPanel(uiState, onFiltersChanged, onSearchChanged)
+            OutlinedButton(onClick = onOpenCsvImport, modifier = Modifier.padding(vertical = 8.dp)) {
+                Text(stringResource(R.string.csv_import_shortcut))
+            }
             when (val content = uiState.content) {
                 TransactionsContentState.Loading -> CircularProgressIndicator(modifier = Modifier.padding(24.dp))
                 TransactionsContentState.Empty -> Text(

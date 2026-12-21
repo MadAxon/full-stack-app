@@ -76,6 +76,7 @@ fun AccountsRoute(
     onOpenTransactions: (String?) -> Unit,
     onOpenSettings: () -> Unit,
     onCreateTransaction: ((String?) -> Unit)? = null,
+    onImportCsv: () -> Unit = {},
     viewModel: AccountsViewModel = koinViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -101,6 +102,7 @@ fun AccountsRoute(
         onRefresh = viewModel::onRefresh,
         onOpenTransactions = onOpenTransactions,
         onCreateTransaction = onCreateTransaction,
+        onImportCsv = onImportCsv,
         onOpenSettings = onOpenSettings,
         onCreateAccount = viewModel::onCreateAccountClick,
         onEditAccount = viewModel::onEditAccountClick,
@@ -120,6 +122,7 @@ fun AccountsScreen(
     onRefresh: () -> Unit,
     onOpenTransactions: (String?) -> Unit,
     onCreateTransaction: ((String?) -> Unit)?,
+    onImportCsv: () -> Unit,
     onOpenSettings: () -> Unit,
     onCreateAccount: () -> Unit,
     onEditAccount: (AccountDto) -> Unit,
@@ -195,11 +198,16 @@ fun AccountsScreen(
                                 MoneyFormatter.formatRub(content.totalBalance),
                                 style = MaterialTheme.typography.headlineSmall
                             )
-                            OutlinedButton(
-                                onClick = { (onCreateTransaction ?: onOpenTransactions)(null) },
-                                modifier = Modifier.padding(top = 8.dp)
-                            ) {
-                                Text(stringResource(R.string.account_new_transaction))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { (onCreateTransaction ?: onOpenTransactions)(null) },
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) {
+                                    Text(stringResource(R.string.account_new_transaction))
+                                }
+                                OutlinedButton(onClick = onImportCsv, modifier = Modifier.padding(top = 8.dp)) {
+                                    Text(stringResource(R.string.csv_import_shortcut))
+                                }
                             }
                         }
                     }
@@ -387,6 +395,7 @@ private fun AccountsScreenPreview() {
         onRefresh = {},
         onOpenTransactions = {},
         onCreateTransaction = null,
+        onImportCsv = {},
         onOpenSettings = {},
         onCreateAccount = {},
         onEditAccount = {},

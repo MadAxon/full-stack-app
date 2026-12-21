@@ -108,4 +108,32 @@
     <string name="transactions_type_transfer">Переводы</string>
     <string name="transactions_unexpected_error">Произошла непредвиденная ошибка.</string>
     <string name="transactions_yesterday">Вчера</string>
+
+    <string name="csv_import_account_label">Целевой счёт</string>
+    <string name="csv_import_auto_categorized">Распознано по правилам: %1$d</string>
+    <string name="csv_import_create_account">Перейти к счетам</string>
+    <string name="csv_import_duplicates">Пропущено дубликатов: %1$d</string>
+    <string name="csv_import_format_description">Файл CSV в кодировке UTF-8, разделитель — точка с запятой. Заголовок: date;amount;description.</string>
+    <string name="csv_import_format_title">Формат файла</string>
+    <string name="csv_import_file_too_large">Размер CSV-файла не должен превышать 5 МБ.</string>
+    <string name="csv_import_file_unavailable">Не удалось прочитать файл. Выберите его ещё раз и повторите попытку.</string>
+    <string name="csv_import_history_date">Дата: %1$s</string>
+    <string name="csv_import_history_summary">Строк: %1$d · добавлено: %2$d</string>
+    <string name="csv_import_history_title">История импортов</string>
+    <string name="csv_import_history_empty">Импортов пока нет.</string>
+    <string name="csv_import_imported">Добавлено новых операций: %1$d</string>
+    <string name="csv_import_network_error">Не удалось связаться с сервером. Проверьте подключение и повторите попытку.</string>
+    <string name="csv_import_new_balance">Новый баланс счёта: %1$s</string>
+    <string name="csv_import_no_accounts">Сначала создайте счёт, на который будут импортированы операции.</string>
+    <string name="csv_import_open_transactions">Перейти к операциям счёта</string>
+    <string name="csv_import_pick_file">Выбрать CSV-файл</string>
+    <string name="csv_import_result_title">Импорт завершён</string>
+    <string name="csv_import_select_account">Выберите счёт</string>
+    <string name="csv_import_select_account_error">Выберите счёт для импорта.</string>
+    <string name="csv_import_shortcut">Импорт CSV</string>
+    <string name="csv_import_title">Импорт CSV</string>
+    <string name="csv_import_total_rows">Всего строк: %1$d</string>
+    <string name="csv_import_uncategorized">Отнесено в «Прочее»: %1$d</string>
+    <string name="csv_import_unexpected_error">Произошла непредвиденная ошибка.</string>
+    <string name="csv_import_uploading">Файл отправляется на сервер…</string>
 </resources>

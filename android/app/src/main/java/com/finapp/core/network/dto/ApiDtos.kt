@@ -215,8 +215,6 @@ data class ImportBatchDto(
     val skippedDuplicatesCount: Int,
     val autoCategorizedCount: Int,
     val uncategorizedCount: Int,
-    @Serializable(with = BigDecimalSerializer::class)
-    val newAccountBalance: BigDecimal,
     val createdAt: String
 )
 
