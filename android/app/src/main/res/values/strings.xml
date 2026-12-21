@@ -193,4 +193,36 @@
     <string name="budgets_rule_deleted">Правило удалено.</string>
     <string name="budget_network_error">Не удалось связаться с сервером. Проверьте подключение и повторите попытку.</string>
     <string name="budget_unexpected_error">Произошла непредвиденная ошибка.</string>
+
+    <string name="report_title">Отчёт</string>
+    <string name="report_settings">Настройки</string>
+    <string name="report_previous_month">‹</string>
+    <string name="report_next_month">›</string>
+    <string name="report_all_accounts">Все счета</string>
+    <string name="report_income">Доходы</string>
+    <string name="report_expenses">Расходы</string>
+    <string name="report_net_cashflow">Итог за месяц</string>
+    <string name="report_transfers">Объём переводов</string>
+    <string name="report_share">Доля: %1$s%%</string>
+    <string name="report_budget_info">Потрачено %1$s из лимита %2$s · %3$s%%</string>
+    <string name="report_not_available">нет данных</string>
+    <string name="report_empty_session">Войдите в аккаунт, чтобы посмотреть отчёт.</string>
+    <string name="report_empty_breakdown">За этот период нет доходов или расходов.</string>
+    <string name="report_network_error">Не удалось связаться с сервером. Проверьте подключение и повторите попытку.</string>
+    <string name="report_unexpected_error">Не удалось загрузить месячный отчёт.</string>
+    <string name="report_loading">Загрузка отчёта…</string>
+
+    <string name="settings_title">Настройки и аккаунт</string>
+    <string name="settings_username">@%1$s</string>
+    <string name="settings_server_section">Подключение к серверу</string>
+    <string name="settings_server_url">Адрес сервера</string>
+    <string name="settings_emulator_preset">Эмулятор · 10.0.2.2:8080</string>
+    <string name="settings_localhost_preset">Localhost · 127.0.0.1:8080</string>
+    <string name="settings_save_url">Сохранить адрес</string>
+    <string name="settings_check_connection">Проверить соединение</string>
+    <string name="settings_server_available">Сервер доступен: %1$s</string>
+    <string name="settings_server_unavailable">Сервер недоступен. Проверьте адрес и подключение.</string>
+    <string name="settings_invalid_url">Укажите корректный адрес сервера с протоколом http или https.</string>
+    <string name="settings_url_saved">Адрес сервера сохранён.</string>
+    <string name="settings_back">Назад</string>
 </resources>

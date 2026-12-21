@@ -14,6 +14,7 @@ import com.finapp.core.ui.UiText
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeParseException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -216,6 +217,18 @@ class TransactionsViewModel(
         if (!accountId.isNullOrBlank() && filters.value.accountId != accountId) {
             onSelectAccount(accountId)
         }
+    }
+
+    fun onInitialReportFilter(categoryId: String?, monthValue: String?) {
+        if (categoryId.isNullOrBlank() || monthValue.isNullOrBlank()) return
+        val selectedMonth = runCatching { YearMonth.parse(monthValue) }.getOrNull() ?: return
+        onFiltersChanged(
+            filters.value.copy(
+                categoryId = categoryId,
+                dateFrom = selectedMonth.atDay(1).toString(),
+                dateTo = selectedMonth.atEndOfMonth().toString()
+            )
+        )
     }
 
     fun onRefresh() {

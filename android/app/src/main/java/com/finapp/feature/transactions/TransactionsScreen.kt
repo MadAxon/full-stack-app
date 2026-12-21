@@ -75,6 +75,8 @@ private const val PAGINATION_PREFETCH_DISTANCE = 4
 @Composable
 fun TransactionsRoute(
     initialAccountId: String? = null,
+    initialCategoryId: String? = null,
+    initialMonth: String? = null,
     openCreateOnLaunch: Boolean = false,
     onNavigateToSettings: () -> Unit,
     onNavigateToAccounts: () -> Unit = {},
@@ -82,8 +84,9 @@ fun TransactionsRoute(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     viewModel: TransactionsViewModel = koinViewModel()
 ) {
-    LaunchedEffect(initialAccountId, openCreateOnLaunch) {
+    LaunchedEffect(initialAccountId, initialCategoryId, initialMonth, openCreateOnLaunch) {
         viewModel.onInitialAccountId(initialAccountId)
+        viewModel.onInitialReportFilter(initialCategoryId, initialMonth)
         if (openCreateOnLaunch) viewModel.onOpenCreateEditor()
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
