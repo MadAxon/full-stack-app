@@ -107,6 +107,24 @@ class AuthViewModelTest {
     }
 
     @Test
+    fun `network errors use localized auth message`() = runTest(testDispatcher) {
+        repository.loginResult = ApiResult.Error(null, "Connection timed out", isNetworkError = true)
+        viewModel.onUsernameChanged("demo")
+        viewModel.onPasswordChanged("demo1234")
+        viewModel.onSubmit()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(UiText.Resource(com.finapp.R.string.auth_network_error), viewModel.uiState.value.error)
+        assertNull(preferences.value.authToken)
+
+        repository.healthResult = ApiResult.Error(null, "Connection refused", isNetworkError = true)
+        viewModel.onCheckConnection()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(UiText.Resource(com.finapp.R.string.auth_network_error), viewModel.uiState.value.healthMessage)
+    }
+
+    @Test
     fun savesServerUrlAndChecksHealth() = runTest(testDispatcher) {
         viewModel.onServerUrlChanged("http://localhost:8080/")
         viewModel.onCheckConnection()
@@ -142,9 +160,11 @@ class AuthViewModelTest {
             return ApiResult.Success(authResponse())
         }
 
+        var healthResult: ApiResult<HealthResponse> = ApiResult.Success(HealthResponse("UP"))
+
         override suspend fun checkHealth(): ApiResult<HealthResponse> {
             lastHealthUrl = "http://localhost:8080/"
-            return ApiResult.Success(HealthResponse("UP"))
+            return healthResult
         }
     }
 

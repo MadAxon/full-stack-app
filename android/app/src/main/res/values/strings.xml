@@ -21,6 +21,7 @@
     <string name="auth_short_password">Пароль должен содержать не менее 6 символов.</string>
     <string name="auth_invalid_server_url">Укажите корректный адрес сервера с протоколом http или https.</string>
     <string name="auth_health_success">Сервер доступен: %1$s</string>
+    <string name="auth_network_error">Не удалось связаться с сервером. Проверьте адрес и подключение, затем повторите попытку.</string>
     <string name="main_stage_title">Вход выполнен. Основной раздел будет добавлен на следующем этапе.</string>
     <string name="main_logout">Выйти</string>
 
@@ -205,6 +206,7 @@
     <string name="report_transfers">Объём переводов</string>
     <string name="report_share">Доля: %1$s%%</string>
     <string name="report_budget_info">Потрачено %1$s из лимита %2$s · %3$s%%</string>
+    <string name="report_budget_all_accounts">Потрачено %1$s; месячный лимит %2$s действует для всех счетов.</string>
     <string name="report_not_available">нет данных</string>
     <string name="report_empty_session">Войдите в аккаунт, чтобы посмотреть отчёт.</string>
     <string name="report_empty_breakdown">За этот период нет доходов или расходов.</string>

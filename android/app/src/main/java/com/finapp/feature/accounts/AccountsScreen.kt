@@ -13,8 +13,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -277,7 +280,13 @@ private fun AccountCard(account: AccountDto, onClick: () -> Unit, onEdit: () -> 
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.AccountBalance, contentDescription = null, modifier = Modifier.padding(end = 12.dp))
+            val accountIcon = when (AccountType.fromCode(account.type)) {
+                AccountType.CARD -> Icons.Default.CreditCard
+                AccountType.CASH -> Icons.Default.Payments
+                AccountType.SAVINGS -> Icons.Default.Savings
+                AccountType.CREDIT -> Icons.Default.AccountBalance
+            }
+            Icon(accountIcon, contentDescription = null, modifier = Modifier.padding(end = 12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(account.name, style = MaterialTheme.typography.titleMedium)
                 Text(accountTypeLabel(AccountType.fromCode(account.type)), style = MaterialTheme.typography.bodySmall)

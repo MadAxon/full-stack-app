@@ -154,6 +154,19 @@ class TransactionsViewModelTest {
     }
 
     @Test
+    fun `transaction loading exposes network error state`() = runTest {
+        val repository = FakeTransactionsRepository().apply {
+            getResult = ApiResult.Error(null, "Connection refused", isNetworkError = true)
+        }
+        val viewModel = TransactionsViewModel(repository, FakePreferences("token"))
+        advanceUntilIdle()
+
+        val error = viewModel.uiState.value.content as TransactionsContentState.Error
+        assertTrue(error.isNetworkError)
+        assertEquals(com.finapp.core.ui.UiText.Resource(R.string.transactions_network_error), error.message)
+    }
+
+    @Test
     fun `filtered transaction list still loads categories for editor types`() = runTest {
         val prefs = FakePreferences("token")
         val repository = FakeTransactionsRepository().apply {

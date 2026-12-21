@@ -11,6 +11,7 @@ import com.finapp.core.preferences.AppPreferences
 import com.finapp.core.preferences.AppPreferencesRepository
 import java.math.BigDecimal
 import java.time.YearMonth
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
@@ -52,6 +54,7 @@ private class BudgetsTestPreferences(initialToken: String?) : AppPreferencesRepo
 
 private class FakeBudgetsRepository : BudgetsRepository {
     var budgetCalls = mutableListOf<YearMonth>()
+    var budgetGate: CompletableDeferred<Unit>? = null
     var categories = listOf(expenseCategory, incomeCategory)
     var rules = emptyList<CategoryRuleDto>()
     var nextDeleteCategoryResult: ApiResult<Unit> = ApiResult.Success(Unit)
@@ -61,6 +64,7 @@ private class FakeBudgetsRepository : BudgetsRepository {
 
     override suspend fun getBudgets(month: YearMonth): ApiResult<BudgetsResponse> {
         budgetCalls += month
+        budgetGate?.await()
         return ApiResult.Success(
             BudgetsResponse(month.toString(), BigDecimal("100.00"), BigDecimal("79.90"), emptyList())
         )
@@ -131,6 +135,25 @@ class BudgetsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(YearMonth.of(2026, 12), repo.budgetCalls.last())
+        assertTrue(viewModel.uiState.value.content is BudgetsContentState.Ready)
+    }
+
+    @Test
+    fun `new month shows loading instead of prior month budget data`() = runTest {
+        val repo = FakeBudgetsRepository()
+        val viewModel = BudgetsViewModel(repo, BudgetsTestPreferences("token"))
+        advanceUntilIdle()
+        repo.budgetGate = CompletableDeferred()
+
+        val selectedMonth = YearMonth.now().plusMonths(1)
+        viewModel.onSelectMonth(selectedMonth)
+        runCurrent()
+
+        assertEquals(selectedMonth, viewModel.uiState.value.selectedMonth)
+        assertEquals(BudgetsContentState.Loading, viewModel.uiState.value.content)
+
+        repo.budgetGate?.complete(Unit)
+        advanceUntilIdle()
         assertTrue(viewModel.uiState.value.content is BudgetsContentState.Ready)
     }
 

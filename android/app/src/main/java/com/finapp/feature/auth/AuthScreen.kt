@@ -107,8 +107,17 @@ fun AuthScreen(
                 singleLine = true
             )
         }
-        uiState.error?.let { Text(text = it.asString(), color = MaterialTheme.colorScheme.error) }
-        uiState.healthMessage?.let { Text(text = it.asString()) }
+        uiState.error?.let {
+            AuthFeedback(it, isError = true, onRetry = onSubmit, retryEnabled = !uiState.isSubmitting)
+        }
+        uiState.healthMessage?.let {
+            AuthFeedback(
+                it,
+                isError = false,
+                onRetry = onCheckConnection,
+                retryEnabled = !uiState.isCheckingConnection
+            )
+        }
         Button(
             onClick = onSubmit,
             modifier = Modifier.fillMaxWidth(),
@@ -157,6 +166,21 @@ fun AuthScreen(
         }
     }
 }
+
+@Composable
+private fun AuthFeedback(message: UiText, isError: Boolean, onRetry: () -> Unit, retryEnabled: Boolean) {
+    Text(
+        text = message.asString(),
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    )
+    if (message.isAuthNetworkError()) {
+        TextButton(onClick = onRetry, enabled = retryEnabled) {
+            Text(stringResource(R.string.action_retry))
+        }
+    }
+}
+
+private fun UiText.isAuthNetworkError(): Boolean = this is UiText.Resource && resourceId == R.string.auth_network_error
 
 @Composable
 private fun UiText.asString(): String = when (this) {

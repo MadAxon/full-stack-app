@@ -61,7 +61,8 @@ class BudgetsViewModel(
                             emit(BudgetsUiState(selectedMonth = month, content = BudgetsContentState.EmptySession))
                             return@flow
                         }
-                        val keepReady = _uiState.value.content is BudgetsContentState.Ready
+                        val keepReady =
+                            _uiState.value.content is BudgetsContentState.Ready && _uiState.value.selectedMonth == month
                         _uiState.update {
                             it.copy(
                                 selectedMonth = month,

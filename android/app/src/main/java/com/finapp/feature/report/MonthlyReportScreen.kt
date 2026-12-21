@@ -177,7 +177,12 @@ fun MonthlyReportScreen(
                                 }
                             }
                             items(breakdown, key = { it.categoryId }) { item ->
-                                BreakdownRow(item, uiState.showExpenses, onOpenCategory)
+                                BreakdownRow(
+                                    item = item,
+                                    isExpense = uiState.showExpenses,
+                                    hasAccountFilter = uiState.selectedAccountId != null,
+                                    onClick = onOpenCategory
+                                )
                             }
                         }
                     }
@@ -241,14 +246,16 @@ private fun SummaryCards(report: com.finapp.core.network.dto.MonthlyReportRespon
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SummaryCard(
-                stringResource(R.string.report_income),
-                MoneyFormatter.formatRub(report.totalIncome),
-                Modifier.weight(1f)
+                title = stringResource(R.string.report_income),
+                value = MoneyFormatter.formatRub(report.totalIncome),
+                modifier = Modifier.weight(1f),
+                accentColor = Color(0xFF2E7D32)
             )
             SummaryCard(
-                stringResource(R.string.report_expenses),
-                MoneyFormatter.formatRub(report.totalExpense),
-                Modifier.weight(1f)
+                title = stringResource(R.string.report_expenses),
+                value = MoneyFormatter.formatRub(report.totalExpense),
+                modifier = Modifier.weight(1f),
+                accentColor = Color(0xFFD32F2F)
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -267,11 +274,19 @@ private fun SummaryCards(report: com.finapp.core.network.dto.MonthlyReportRespon
 }
 
 @Composable
-private fun SummaryCard(title: String, value: String, modifier: Modifier = Modifier) {
+private fun SummaryCard(title: String, value: String, modifier: Modifier = Modifier, accentColor: Color? = null) {
     Card(modifier) {
         Column(Modifier.padding(10.dp)) {
-            Text(title, style = MaterialTheme.typography.labelMedium)
-            Text(value, style = MaterialTheme.typography.titleMedium)
+            Text(
+                title,
+                color = accentColor ?: MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelMedium
+            )
+            Text(
+                value,
+                color = accentColor ?: MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium
+            )
         }
     }
 }
@@ -298,7 +313,12 @@ private fun DonutChart(items: List<CategoryBreakdownDto>) {
 }
 
 @Composable
-private fun BreakdownRow(item: CategoryBreakdownDto, isExpense: Boolean, onClick: (String) -> Unit) {
+private fun BreakdownRow(
+    item: CategoryBreakdownDto,
+    isExpense: Boolean,
+    hasAccountFilter: Boolean,
+    onClick: (String) -> Unit
+) {
     val share = java.text.NumberFormat.getNumberInstance(Locale("ru", "RU")).format(item.sharePercent)
     Card(Modifier.fillMaxWidth().clickable { onClick(item.categoryId) }) {
         Row(
@@ -315,16 +335,26 @@ private fun BreakdownRow(item: CategoryBreakdownDto, isExpense: Boolean, onClick
                 Text(item.categoryName, style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.report_share, share))
                 if (isExpense && item.monthlyLimit != null) {
-                    Text(
-                        stringResource(
-                            R.string.report_budget_info,
-                            MoneyFormatter.formatRub(item.amount),
-                            MoneyFormatter.formatRub(item.monthlyLimit),
-                            item.budgetPercentUsed?.let {
-                                java.text.NumberFormat.getNumberInstance(Locale("ru", "RU")).format(it)
-                            } ?: stringResource(R.string.report_not_available)
+                    if (hasAccountFilter) {
+                        Text(
+                            stringResource(
+                                R.string.report_budget_all_accounts,
+                                MoneyFormatter.formatRub(item.amount),
+                                MoneyFormatter.formatRub(item.monthlyLimit)
+                            )
                         )
-                    )
+                    } else {
+                        Text(
+                            stringResource(
+                                R.string.report_budget_info,
+                                MoneyFormatter.formatRub(item.amount),
+                                MoneyFormatter.formatRub(item.monthlyLimit),
+                                item.budgetPercentUsed?.let {
+                                    java.text.NumberFormat.getNumberInstance(Locale("ru", "RU")).format(it)
+                                } ?: stringResource(R.string.report_not_available)
+                            )
+                        )
+                    }
                 }
             }
             Text(MoneyFormatter.formatRub(item.amount), style = MaterialTheme.typography.titleSmall)

@@ -73,7 +73,15 @@ class AuthViewModel(
                     currentUsername = result.value.user.username,
                     currentDisplayName = result.value.user.displayName
                 )
-                is ApiResult.Error -> _uiState.update { it.copy(error = UiText.Dynamic(result.message)) }
+                is ApiResult.Error -> _uiState.update {
+                    it.copy(
+                        error = if (result.isNetworkError) {
+                            UiText.Resource(R.string.auth_network_error)
+                        } else {
+                            UiText.Dynamic(result.message)
+                        }
+                    )
+                }
             }
             _uiState.update { it.copy(isSubmitting = false) }
         }
@@ -93,7 +101,15 @@ class AuthViewModel(
                 is ApiResult.Success -> _uiState.update {
                     it.copy(healthMessage = UiText.Resource(R.string.auth_health_success, listOf(result.value.status)))
                 }
-                is ApiResult.Error -> _uiState.update { it.copy(healthMessage = UiText.Dynamic(result.message)) }
+                is ApiResult.Error -> _uiState.update {
+                    it.copy(
+                        healthMessage = if (result.isNetworkError) {
+                            UiText.Resource(R.string.auth_network_error)
+                        } else {
+                            UiText.Dynamic(result.message)
+                        }
+                    )
+                }
             }
             _uiState.update { it.copy(isCheckingConnection = false) }
         }
