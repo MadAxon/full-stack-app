@@ -1,5 +1,8 @@
 package com.finapp.feature.csvimport
 
+import io.ktor.client.request.forms.formData
+import io.ktor.http.ContentDisposition
+import io.ktor.http.HttpHeaders
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import org.junit.Assert.assertArrayEquals
@@ -8,6 +11,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CsvContentReadTest {
+    @Test
+    fun `builds a valid single Content-Disposition header for uploaded file`() {
+        val part = formData {
+            append("file", byteArrayOf(1), csvFilePartHeaders("bank_transactions.csv", "text/csv"))
+        }.single()
+        val dispositionValues = part.headers.getAll(HttpHeaders.ContentDisposition).orEmpty()
+        val wireDisposition = dispositionValues.joinToString("; ")
+        val disposition = ContentDisposition.parse(wireDisposition)
+
+        assertEquals("file", disposition.name)
+        assertEquals("bank_transactions.csv", disposition.parameter(ContentDisposition.Parameters.FileName))
+    }
+
+    @Test
+    fun `sanitizes uploaded filename for Content-Disposition`() {
+        val part = formData {
+            append("file", byteArrayOf(1), csvFilePartHeaders("bad\"name\r\n.csv", "text/csv"))
+        }.single()
+        val dispositionValues = part.headers.getAll(HttpHeaders.ContentDisposition).orEmpty()
+        val disposition = ContentDisposition.parse(dispositionValues.joinToString("; "))
+
+        assertEquals("badname.csv", disposition.parameter(ContentDisposition.Parameters.FileName))
+    }
+
     @Test
     fun `accepts file exactly at maximum size`() {
         val expectedBytes = byteArrayOf(1, 2, 3, 4)

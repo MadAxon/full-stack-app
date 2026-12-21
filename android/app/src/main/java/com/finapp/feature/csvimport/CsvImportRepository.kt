@@ -94,6 +94,14 @@ private fun InputStream.readBoundedBytes(maxBytes: Int): ByteArray {
 
 private const val DEFAULT_FILE_NAME = "statement.csv"
 
+internal fun csvFilePartHeaders(fileName: String, contentType: String): Headers {
+    val safeFileName = fileName.replace(Regex("[\\r\\n\"]"), "").ifBlank { DEFAULT_FILE_NAME }
+    return Headers.build {
+        append(HttpHeaders.ContentType, contentType)
+        append(HttpHeaders.ContentDisposition, "filename=\"$safeFileName\"")
+    }
+}
+
 private fun ContentResolver.displayName(uri: Uri): String =
     query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
@@ -166,16 +174,7 @@ class KtorCsvImportRepository(private val clientFactory: KtorClientFactory, cont
                             append(
                                 "file",
                                 file.bytes,
-                                Headers.build {
-                                    append(HttpHeaders.ContentType, file.contentType)
-                                    append(
-                                        HttpHeaders.ContentDisposition,
-                                        "form-data; name=\"file\"; filename=\"${file.fileName.replace(
-                                            Regex("[\\r\\n\"]"),
-                                            ""
-                                        )}\""
-                                    )
-                                }
+                                csvFilePartHeaders(file.fileName, file.contentType)
                             )
                         }
                     )
