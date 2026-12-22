@@ -59,7 +59,7 @@
 
 **Инварианты категорий**:
 - Системные категории (`is_system = true`) нельзя удалить (`409 Conflict` / `SYSTEM_CATEGORY_PROTECTED`) или переименовать (`400 Bad Request`).
-- При удалении обычной категории, на которую ссылаются операции: если не передан `reassignToCategoryId`, возвращается `409 Conflict` (`CATEGORY_IN_USE`); если передан `reassignToCategoryId` того же `type` — операции и правила атомарно переносятся в указанную категорию, после чего категория удаляется.
+- При удалении обычной категории, на которую ссылаются операции/доли: без `reassignToCategoryId` возвращается `409 Conflict` (`CATEGORY_IN_USE`); с `reassignToCategoryId` того же `type` ссылки и правила атомарно переносятся, после чего категория удаляется. При переносе расходной доли в категорию, которая уже есть среди долей этой операции, суммы объединяются в одну долю, сохраняя общую сумму операции.
 
 ---
 
@@ -82,14 +82,22 @@
 - `type`: enum `TransactionType`: `INCOME` | `EXPENSE` | `TRANSFER`.
 - `accountId`: `UUID` -> `accounts(id)` — основной счёт (для `INCOME` — куда зачислено; для `EXPENSE` — откуда списано; для `TRANSFER` — **счёт списания**).
 - `targetAccountId`: `UUID` nullable -> `accounts(id)` — **счёт зачисления** (обязателен и не равен `accountId` при `type = TRANSFER`; строго `NULL` при `INCOME` и `EXPENSE`).
-- `categoryId`: `UUID` nullable -> `categories(id)` — обязателен при `INCOME` и `EXPENSE` (тип категории должен совпадать с типом операции); строго `NULL` при `TRANSFER`.
-- `amount`: `NUMERIC(19, 2)` — строго положительная величина (`> 0.00`). Знак операции определяется полем `type`.
+- `categoryId`: legacy `UUID` nullable -> `categories(id)` — для `INCOME` обязателен и содержит единственную категорию; для `EXPENSE` допустим только как совместимое представление единственной доли; строго `NULL` при `TRANSFER`. Каноническое представление расходных категорий — `expenseAllocations`.
+- `expenseAllocations` (в REST API поле `allocations`): список долей `ExpenseAllocation` только для `EXPENSE`; минимум одна доля. Каждая доля содержит `categoryId` и положительный `amount` с точностью 2 знака.
+- `amount`: `NUMERIC(19, 2)` — строго положительная величина (`> 0.00`), полная сумма операции. Знак операции определяется полем `type`; сумма долей расхода не создаёт дополнительного влияния на баланс.
 - `occurredOn`: `DATE` — дата операции в локальном календарном представлении (`YYYY-MM-DD`, соответствует формату даты в CSV).
 - `description`: `VARCHAR(500)` — описание / комментарий (может быть пустым для ручных операций, но хранится как `""` или trimmed строка).
 - `source`: enum `TransactionSource`: `MANUAL` | `CSV_IMPORT`.
 - `importBatchId`: `UUID` nullable -> `import_batches(id)`.
 - `createdAt`: `TIMESTAMPTZ`.
 - `updatedAt`: `TIMESTAMPTZ`.
+
+**Инварианты распределения расходов**:
+- Для `EXPENSE` сумма `expenseAllocations.amount` **строго равна** `Transaction.amount` после нормализации обеих величин до `scale = 2`; каждая доля строго `> 0.00`.
+- В одной операции `categoryId` не может повторяться; все категории принадлежат тому же `user_id` и имеют `type = EXPENSE`.
+- Для `INCOME` сохраняется ровно одна категория на полную сумму операции; `expenseAllocations` отсутствует. Для `TRANSFER` отсутствуют и `categoryId`, и доли.
+- При отсутствии `expenseAllocations` в legacy-запросе `categoryId` преобразуется в одну долю на всю `amount`. Одновременная передача legacy `categoryId` и списка долей запрещена как неоднозначная.
+- Создание, изменение и удаление операции вместе с её долями выполняются атомарно.
 
 **Влияние операций на баланс счёта**:
 - `INCOME`: `account.balance += amount`
@@ -100,7 +108,20 @@
 
 ---
 
-### 1.6. Пакет импорта (`ImportBatch`)
+### 1.6. Доля расхода (`ExpenseAllocation`)
+
+Распределение одной расходной операции между категориями. Доли не являются отдельными движениями денежных средств и не меняют баланс самостоятельно.
+- `id`: `UUID`.
+- `transactionId`: `UUID` -> `transactions(id)` с `ON DELETE CASCADE`.
+- `categoryId`: `UUID` -> `categories(id)` с `ON DELETE RESTRICT`.
+- `amount`: `NUMERIC(19, 2)` — положительная доля операции.
+
+**Инварианты долей**:
+- Уникальность `(transaction_id, category_id)` — одна категория не повторяется в одной покупке.
+- Все доли принадлежат расходной операции и категориям `EXPENSE` того же пользователя.
+- Сумма долей обязана совпадать с `transactions.amount`; это проверяется сервисом в одной транзакции либо эквивалентным отложенным механизмом ограничения, так как обычный `CHECK` между таблицами недостаточен.
+
+### 1.7. Пакет импорта (`ImportBatch`)
 Журнал импортированных CSV-файлов для аудита и диагностики.
 - `id`: `UUID`.
 - `userId`: `UUID` -> `users(id)`.
@@ -118,7 +139,10 @@
 ## 2. Схема PostgreSQL и миграции Flyway
 
 Все таблицы создаются в схеме `public` через версионированные SQL-миграции Flyway (`clean-disabled = true`, чтобы данные гарантированно переживали перезапуск):
-- `V1__init_schema.sql` — таблицы, ограничения `CHECK`, внешние ключи, индексы (начальные данные создаёт программный `SeedDataInitializer` — см. раздел 4).
+- `V1__init_schema.sql` — исходная схема.
+- Схема включает таблицу `expense_allocations` с полями `transaction_id`, `category_id`, `amount`, уникальностью `(transaction_id, category_id)` и индексами для агрегаций по категории и периоду. При миграции существующие `EXPENSE` преобразуются в одну долю по прежней `category_id` на полную сумму `transactions.amount`; `INCOME` сохраняет одну категорию в родительской операции, `TRANSFER` не получает долей. Ограничения и nullable-семантика `transactions.category_id` позволяют расходам с несколькими долями обходиться без единственной родительской категории; поле сохраняется для доходов и совместимости со старыми клиентами. Исходная миграция `V1` остаётся неизменной.
+
+Обычный межтабличный `CHECK` не обеспечивает равенство суммы долей сумме операции. Приложение проверяет это равенство в рамках одной транзакции при создании и изменении расходной операции.
 
 ### Полный DDL (`V1__init_schema.sql`)
 
@@ -233,7 +257,7 @@ CREATE INDEX idx_tx_dedup_lookup
 ### 3.1. Месячный бюджет (`GET /api/v1/budgets?month=YYYY-MM`)
 - Период: с 1-го по последний день месяца `YYYY-MM` включительно (`occurred_on >= startOfMonth AND occurred_on <= endOfMonth`).
 - Выборка: все категории пользователя с `type = 'EXPENSE'`, у которых `monthly_limit IS NOT NULL` (плюс опционально `includeUnbudgeted=true` для отображения категорий без лимита).
-- `spent`: сумма `amount` операций с `type = 'EXPENSE'` по данной категории за период `YYYY-MM` по всем счетам пользователя (`TRANSFER` не участвуют).
+- `spent`: сумма `expense_allocations.amount` по данной категории за период `YYYY-MM` по всем счетам пользователя, где родительская операция имеет `type = 'EXPENSE'` (`TRANSFER` не участвуют). Одна покупка может увеличить spent нескольких категорий. `totalSpent` всегда равен сумме полной `amount` родительских операций `EXPENSE` за период, каждая операция считается один раз и значение не зависит от `includeUnbudgeted`. Если `includeUnbudgeted=false`, сумма `spent` возвращённых пунктов может быть меньше `totalSpent`, поскольку категории без лимита исключены; при `includeUnbudgeted=true` сумма долей всех расходных категорий равна `totalSpent`.
 - `remaining`: `monthlyLimit - spent` (может быть отрицательным при перерасходе).
 - `percentUsed`: `(spent / monthlyLimit) * 100`, округление до 1 знака (`HALF_UP`).
 - `status`:
@@ -242,16 +266,16 @@ CREATE INDEX idx_tx_dedup_lookup
   - `EXCEEDED`: `percentUsed > 100.0`
 
 ### 3.2. Отчёт за месяц (`GET /api/v1/reports/monthly?month=YYYY-MM&accountId=...`)
-- По умолчанию агрегирует все счета пользователя; если передан `accountId`, фильтрует операции `account_id = :accountId` (при этом `TRANSFER` по-прежнему **исключаются** из доходов и расходов!).
+- При `accountId` фильтр сначала ограничивает родительские операции по `account_id`, затем выбираются их доли; `TRANSFER` не участвуют.
 - Метрики верхнего уровня:
   - `totalIncome`: сумма `INCOME` за месяц.
-  - `totalExpense`: сумма `EXPENSE` за месяц.
+  - `totalExpense`: сумма полной `amount` каждой родительской операции `EXPENSE` за месяц, ровно один раз.
   - `netCashflow`: `totalIncome - totalExpense`.
   - `transfersTotal` (справочно, отдельно от доходов/расходов): сумма `TRANSFER` за месяц (по всем счетам пользователя или где `account_id = :accountId OR target_account_id = :accountId`).
 - Разбивка по категориям (`expenseBreakdown` и `incomeBreakdown`):
   - `categoryId`, `categoryName`, `color`, `icon`
-  - `amount`: сумма операций в этой категории за месяц
-  - `sharePercent`: `(amount / totalByType) * 100` (если `totalByType == 0`, то `0.0`)
+  - `amount`: сумма расходных долей `expense_allocations.amount` для категории за месяц (для `incomeBreakdown` — сумма полных операций дохода)
+  - `sharePercent`: `(amount / totalByType) * 100` (если `totalByType == 0`, то `0.0`); сумма `expenseBreakdown.amount` обязана равняться `totalExpense`, не умножая расходы на количество долей
   - `monthlyLimit`: `category.monthlyLimit` (для `EXPENSE`, nullable)
   - `budgetPercentUsed`: вычисляется относительно лимита (только при отсутствии фильтра по одному счёту или с пометкой, что бюджет действует на все счета пользователя)
   - Сортировка категорий в разбивке: по убыванию `amount`.

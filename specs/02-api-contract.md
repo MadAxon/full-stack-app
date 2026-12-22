@@ -188,11 +188,11 @@
 - **`DELETE /api/v1/categories/{id}?reassignToCategoryId=<uuid>`**
   - Запрещено для `isSystem = true` (`409 Conflict` / `SYSTEM_CATEGORY_PROTECTED`).
   - Если к категории привязаны операции и `reassignToCategoryId` не передан -> `409 Conflict` (`CATEGORY_IN_USE`).
-  - Если передан `reassignToCategoryId` того же `type` -> переносит операции и правила, затем удаляет категорию (`204 No Content`).
+  - Если передан `reassignToCategoryId` того же `type` — переносит операции, ссылки расходных долей и правила, затем удаляет категорию (`204 No Content`). Если целевая категория уже есть среди долей одной операции, соответствующие суммы объединяются в одну долю.
 
 - **`GET /api/v1/budgets?month=2026-12&includeUnbudgeted=false`**
   - `month` формат `YYYY-MM` (по умолчанию — текущий месяц сервера).
-  - Возвращает сводку выполнения постоянного месячного бюджета за указанный месяц:
+  - `totalSpent`: общая сумма `amount` родительских операций `EXPENSE` за период, каждая операция считается один раз. Она не зависит от `includeUnbudgeted`; при `includeUnbudgeted=false` сумма `spent` в возвращённых пунктах может быть меньше `totalSpent`, потому что категории без лимита не возвращаются.
     ```json
     {
       "month": "2026-12",
@@ -244,7 +244,7 @@
 - **`GET /api/v1/transactions`**
   - Параметры фильтрации и пагинации:
     - `accountId` (UUID, опц. — ищет где `account_id = :id OR target_account_id = :id`)
-    - `categoryId` (UUID, опц.)
+    - `categoryId` (UUID, опц. — для `EXPENSE` ищет родительские операции, имеющие долю в этой категории; для `INCOME` — операцию с этой категорией)
     - `type` (`INCOME` | `EXPENSE` | `TRANSFER`, опц.)
     - `dateFrom` (`YYYY-MM-DD`, опц.)
     - `dateTo` (`YYYY-MM-DD`, опц.)
@@ -261,11 +261,15 @@
           "accountName": "Основная карта",
           "targetAccountId": null,
           "targetAccountName": null,
-          "categoryId": "uuid",
-          "categoryName": "Кафе и рестораны",
-          "categoryColor": "#FF9800",
-          "categoryIcon": "coffee",
-          "amount": "180.00",
+          "categoryId": null,
+          "categoryName": null,
+          "categoryColor": null,
+          "categoryIcon": null,
+          "allocations": [
+            { "categoryId": "uuid-products", "categoryName": "Продукты", "categoryColor": "#4CAF50", "categoryIcon": "shopping_cart", "amount": "2000.00" },
+            { "categoryId": "uuid-home", "categoryName": "Дом", "categoryColor": "#795548", "categoryIcon": "home", "amount": "1000.00" }
+          ],
+          "amount": "3000.00",
           "occurredOn": "2026-09-10",
           "description": "Кофе",
           "source": "CSV_IMPORT",
@@ -280,37 +284,43 @@
     ```
 
 - **`POST /api/v1/transactions`**
-  - Запрос (для `INCOME` / `EXPENSE`):
+  - Запрос расхода с распределением:
     ```json
     {
       "type": "EXPENSE",
       "accountId": "uuid",
-      "categoryId": "uuid",
-      "amount": "450.00",
+      "allocations": [
+        { "categoryId": "uuid-products", "amount": "2000.00" },
+        { "categoryId": "uuid-home", "amount": "1000.00" }
+      ],
+      "amount": "3000.00",
       "occurredOn": "2026-12-16",
-      "description": "Обед"
+      "description": "Покупки по чеку"
     }
     ```
-  - Запрос (для `TRANSFER`):
+  - Для совместимости старые клиенты могут вместо `allocations` передавать `categoryId`; он означает одну долю на полную сумму операции. Одновременная передача `categoryId` и `allocations` отклоняется с `400 Bad Request`.
+  - Для `INCOME` остаётся обязательным один `categoryId` на всю сумму операции:
     ```json
-    {
-      "type": "TRANSFER",
-      "accountId": "uuid-from",
-      "targetAccountId": "uuid-to",
-      "amount": "10000.00",
-      "occurredOn": "2026-12-16",
-      "description": "Перевод на накопительный"
-    }
+    { "type": "INCOME", "accountId": "uuid", "categoryId": "uuid-income", "amount": "75000.00", "occurredOn": "2026-12-16", "description": "Зарплата" }
     ```
-  - Ответ `201 Created`: `TransactionDto`.
+  - Для `TRANSFER` указываются `targetAccountId` без категории и долей:
+    ```json
+    { "type": "TRANSFER", "accountId": "uuid-source", "targetAccountId": "uuid-target", "amount": "5000.00", "occurredOn": "2026-12-16", "description": "Перевод между счетами" }
+    ```
+  - Ответ при `EXPENSE` всегда возвращает `allocations`. Legacy-поля `categoryId`, `categoryName`, `categoryColor`, `categoryIcon` заполняются при одной расходной доле и для прежнего `INCOME`; при нескольких долях расхода равны `null`. У `TRANSFER` категория и `allocations` отсутствуют.
 
 - **`PUT /api/v1/transactions/{id}`**
-  - Полное обновление полей операции с атомарным пересчётом балансов затронутых счетов (включая случай смены типа/счёта).
-  - Ответ `200 OK`: `TransactionDto`.
+  - Полное обновление полей операции с атомарным пересчётом балансов затронутых счетов (включая смену типа/счёта) и атомарной заменой списка долей.
+  - При `EXPENSE` запрос принимает `allocations` или legacy `categoryId` по тем же правилам `POST`; сумма долей равна `amount`.
+  - Ответ `200 OK`: `TransactionDto` с `allocations` для расхода.
 
 - **`DELETE /api/v1/transactions/{id}`**
-  - Удаляет операцию и откатывает её влияние на баланс(ы) счёта(ов).
+  - Удаляет операцию, её доли и откатывает влияние полной суммы операции на баланс(ы) счёта(ов).
   - Ответ `204 No Content`.
+
+**Валидация распределения**:
+- Список долей не пуст; суммы всех долей положительны, имеют 2 десятичных знака и в точности суммируются в `amount`; `categoryId` внутри списка не повторяется; категории принадлежат пользователю и имеют тип `EXPENSE`.
+- Несовпадение суммы, повтор категории, нулевая/отрицательная доля или пустой список -> `400 Bad Request`; чужая/несуществующая категория -> `404 Not Found`.
 
 ---
 
@@ -321,7 +331,7 @@
     - `accountId` (обязательный form field / query param UUID) — целевой счёт импорта.
     - `file` (обязательный multipart file) — CSV-файл (UTF-8, `;`, `date;amount;description`).
   - Прямой импорт без предпросмотра. Подробная логика в [`03-csv-import.md`](./03-csv-import.md).
-  - `importedCount` включает все новые строки текущего файла, обработанные импортом, в том числе строку, объединившуюся с ранее загруженной CSV-операцией в один `TRANSFER`. `skippedDuplicatesCount` отражает только фактические дубликаты; повторная загрузка стороны уже существующего перевода считается дубликатом.
+  - `importedCount` и `skippedDuplicatesCount` считаются по CSV-строкам и родительским операциям, а не по числу долей. Повторная загрузка стороны существующего перевода считается дубликатом. Повторная загрузка уже распределённого расхода не изменяет сохранённые доли. Правила автосопоставления см. в [`03-csv-import.md`](./03-csv-import.md).
   - Ответ `200 OK`:
     ```json
     {
@@ -347,6 +357,7 @@
 - **`GET /api/v1/reports/monthly?month=2026-12&accountId=<uuid>`**
   - `month`: `YYYY-MM` (по умолчанию текущий месяц).
   - `accountId`: опциональный фильтр по одному счёту.
+  - Сумма категорийного `expenseBreakdown` равна `totalExpense`; каждая родительская расходная операция входит в него ровно один раз, а доли отражаются по своим категориям. `sharePercent` считается от `totalExpense`. `incomeBreakdown` сохраняет сумму операций дохода по единственной категории.
   - Ответ `200 OK`:
     ```json
     {
@@ -358,7 +369,7 @@
       "transfersTotal": "20000.00",
       "expenseBreakdown": [
         {
-          "categoryId": "uuid",
+          "categoryId": "uuid-housing",
           "categoryName": "Жильё и ЖКХ",
           "color": "#607D8B",
           "icon": "home",
@@ -366,16 +377,36 @@
           "sharePercent": 44.6,
           "monthlyLimit": "35000.00",
           "budgetPercentUsed": 100.0
+        },
+        {
+          "categoryId": "uuid-shopping",
+          "categoryName": "Покупки и одежда",
+          "color": "#9C27B0",
+          "icon": "shopping_bag",
+          "amount": "43450.00",
+          "sharePercent": 55.4,
+          "monthlyLimit": "12000.00",
+          "budgetPercentUsed": 362.1
         }
       ],
       "incomeBreakdown": [
         {
-          "categoryId": "uuid",
+          "categoryId": "uuid-salary",
           "categoryName": "Зарплата",
           "color": "#4CAF50",
           "icon": "payments",
           "amount": "140000.00",
           "sharePercent": 96.6,
+          "monthlyLimit": null,
+          "budgetPercentUsed": null
+        },
+        {
+          "categoryId": "uuid-other-income",
+          "categoryName": "Прочие доходы",
+          "color": "#607D8B",
+          "icon": "payments",
+          "amount": "5000.00",
+          "sharePercent": 3.4,
           "monthlyLimit": null,
           "budgetPercentUsed": null
         }
