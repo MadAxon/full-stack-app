@@ -96,12 +96,13 @@ class CsvDeduplicationIntegrationTest : IntegrationTestBase() {
         val savingsAccountId = createAccount(token, "Накопительный счёт", "SAVINGS", "10000.00")
         val purchaseCategoryId = createExpenseCategory(token, "Покупки", "10000.00")
         createRule(token, purchaseCategoryId, "покупка", "EXPENSE", 10)
-        val transferDescription = "Перевод между своими счетами"
+        val expenseTransferDescription = "Перевод на свой счет"
+        val incomeTransferDescription = "Перевод со своего счета"
         val expenseCsv =
             "date;amount;description\n" +
-                "2026-10-10;-5000.00;$transferDescription\n" +
+                "2026-10-10;-5000.00;$expenseTransferDescription\n" +
                 "2026-10-10;-5000.00;Покупка ноутбука\n"
-        val incomeCsv = "date;amount;description\n2026-10-11;5000.00;$transferDescription\n"
+        val incomeCsv = "date;amount;description\n2026-10-11;5000.00;$incomeTransferDescription\n"
 
         uploadCsv(token, spendingAccountId, "spending.csv", expenseCsv)
             .andExpect(status().isOk)
