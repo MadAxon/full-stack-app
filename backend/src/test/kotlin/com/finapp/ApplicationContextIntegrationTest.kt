@@ -22,13 +22,13 @@ class ApplicationContextIntegrationTest : IntegrationTestBase() {
     }
 
     @Test
-    fun `flyway applies V1 init schema with all required tables`() {
+    fun `flyway applies V1 V2 and V3 schemas with all required tables`() {
         val appliedVersions =
             jdbcClient
                 .sql("SELECT version FROM flyway_schema_history WHERE success = TRUE ORDER BY installed_rank")
                 .query(String::class.java)
                 .list()
-        assertThat(appliedVersions).containsExactly("1")
+        assertThat(appliedVersions).containsExactly("1", "2", "3")
 
         val tables =
             jdbcClient
@@ -49,6 +49,7 @@ class ApplicationContextIntegrationTest : IntegrationTestBase() {
             "category_rules",
             "import_batches",
             "transactions",
+            "expense_allocations",
             "flyway_schema_history"
         )
     }

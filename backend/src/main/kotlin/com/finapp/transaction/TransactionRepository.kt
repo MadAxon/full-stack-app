@@ -55,7 +55,7 @@ class TransactionQueryRepository(private val jdbcClient: JdbcClient) {
             )
         }
 
-        val items =
+        val baseItems =
             jdbcClient
                 .sql(
                     """
@@ -70,6 +70,7 @@ class TransactionQueryRepository(private val jdbcClient: JdbcClient) {
                 .param("offset", page.toLong() * size)
                 .query { rs, _ -> mapTransactionDto(rs) }
                 .list()
+        val items = attachAllocations(filter.userId, baseItems)
 
         val totalPages = ((totalElements + size - 1) / size).toInt()
         return TransactionPageResponse(
@@ -81,13 +82,74 @@ class TransactionQueryRepository(private val jdbcClient: JdbcClient) {
         )
     }
 
-    fun findDtoByIdAndUserId(id: UUID, userId: UUID): TransactionDto? = jdbcClient
-        .sql("$SELECT_TRANSACTION_DTO WHERE t.id = :id AND t.user_id = :userId")
-        .param("id", id)
-        .param("userId", userId)
-        .query { rs, _ -> mapTransactionDto(rs) }
-        .optional()
-        .orElse(null)
+    fun findDtoByIdAndUserId(id: UUID, userId: UUID): TransactionDto? {
+        val tx = jdbcClient
+            .sql("$SELECT_TRANSACTION_DTO WHERE t.id = :id AND t.user_id = :userId")
+            .param("id", id)
+            .param("userId", userId)
+            .query { rs, _ -> mapTransactionDto(rs) }
+            .optional()
+            .orElse(null)
+            ?: return null
+        return attachAllocations(userId, listOf(tx)).single()
+    }
+
+    private fun attachAllocations(userId: UUID, transactions: List<TransactionDto>): List<TransactionDto> {
+        val expenseIds = transactions.filter { it.type == TransactionType.EXPENSE }.map { it.id }
+        if (expenseIds.isEmpty()) return transactions
+        val allocations = jdbcClient
+            .sql(
+                """
+                SELECT ea.transaction_id, ea.category_id, c.name, c.color, c.icon, ea.amount
+                FROM expense_allocations ea
+                JOIN transactions t ON t.id = ea.transaction_id AND t.user_id = :userId
+                JOIN categories c ON c.id = ea.category_id AND c.user_id = t.user_id
+                WHERE ea.transaction_id IN (:transactionIds)
+                ORDER BY ea.transaction_id, c.name
+                """.trimIndent()
+            )
+            .param("userId", userId)
+            .param("transactionIds", expenseIds)
+            .query { rs, _ ->
+                rs.getObject("transaction_id", UUID::class.java) to ExpenseAllocationDto(
+                    categoryId = rs.getObject("category_id", UUID::class.java),
+                    categoryName = rs.getString("name"),
+                    categoryColor = rs.getString("color"),
+                    categoryIcon = rs.getString("icon"),
+                    amount = rs.getBigDecimal("amount")
+                )
+            }
+            .list()
+            .groupBy({ it.first }, { it.second })
+        return transactions.map { tx ->
+            if (tx.type != TransactionType.EXPENSE) tx else tx.copy(allocations = allocations[tx.id].orEmpty())
+        }
+    }
+
+    fun insertAllocations(transactionId: UUID, userId: UUID, allocations: List<NormalizedAllocation>): Int =
+        allocations.sumOf { allocation ->
+            jdbcClient
+                .sql(
+                    """
+                    INSERT INTO expense_allocations (id, transaction_id, category_id, amount)
+                    SELECT :id, :transactionId, c.id, :amount
+                    FROM categories c
+                    WHERE c.id = :categoryId AND c.user_id = :userId AND c.type = 'EXPENSE'
+                    """.trimIndent()
+                )
+                .param("id", UUID.randomUUID())
+                .param("transactionId", transactionId)
+                .param("categoryId", allocation.categoryId)
+                .param("amount", allocation.amount)
+                .param("userId", userId)
+                .update()
+        }
+
+    fun replaceAllocations(transactionId: UUID, userId: UUID, allocations: List<NormalizedAllocation>) {
+        jdbcClient.sql("DELETE FROM expense_allocations WHERE transaction_id = :transactionId")
+            .param("transactionId", transactionId).update()
+        insertAllocations(transactionId, userId, allocations)
+    }
 
     fun lockAccountsInOrder(userId: UUID, accountIds: Collection<UUID>): List<UUID> {
         if (accountIds.isEmpty()) {
@@ -156,7 +218,9 @@ class TransactionQueryRepository(private val jdbcClient: JdbcClient) {
             params["accountId"] = it
         }
         filter.categoryId?.let {
-            clauses += "t.category_id = :categoryId"
+            clauses += "((t.type = 'INCOME' AND t.category_id = :categoryId) OR " +
+                "(t.type = 'EXPENSE' AND EXISTS (SELECT 1 FROM expense_allocations ea " +
+                "WHERE ea.transaction_id = t.id AND ea.category_id = :categoryId)))"
             params["categoryId"] = it
         }
         filter.type?.let {
@@ -190,6 +254,7 @@ class TransactionQueryRepository(private val jdbcClient: JdbcClient) {
         categoryName = rs.getString("category_name"),
         categoryColor = rs.getString("category_color"),
         categoryIcon = rs.getString("category_icon"),
+        allocations = null,
         amount = rs.getBigDecimal("amount"),
         occurredOn = rs.getDate("occurred_on").toLocalDate(),
         description = rs.getString("description"),

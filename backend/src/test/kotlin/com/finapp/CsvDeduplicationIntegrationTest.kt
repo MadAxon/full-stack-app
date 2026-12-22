@@ -20,6 +20,61 @@ class CsvDeduplicationIntegrationTest : IntegrationTestBase() {
     private lateinit var jdbcClient: JdbcClient
 
     @Test
+    fun `re-import preserves split allocations and split expense is not reconciled as transfer`() {
+        val token = registerUser("csv_split_${randomSuffix()}")
+        val userId = fetchUserId(token)
+        val cardId = createAccount(token, "Карта", "CARD", "1000.00")
+        val secondAccountId = createAccount(token, "Вторая карта", "CARD", "0.00")
+        val foodId = createExpenseCategory(token, "Продукты")
+        val homeId = createExpenseCategory(token, "Дом")
+        val csv = "date;amount;description\n2026-09-10;-180.00;Покупка из чека\n"
+        uploadCsv(token, cardId, "split.csv", csv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(1))
+
+        val transactionId = jdbcClient.sql(
+            "SELECT id FROM transactions WHERE user_id = :userId AND account_id = :accountId AND type = 'EXPENSE'"
+        ).param("userId", userId).param("accountId", UUID.fromString(cardId)).query(UUID::class.java).single()
+        mockMvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+                "/api/v1/transactions/$transactionId"
+            )
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """{"type":"EXPENSE","accountId":"$cardId","allocations":[""" +
+                        """{"categoryId":"$foodId","amount":"100.00"},{"categoryId":"$homeId","amount":"80.00"}],""" +
+                        """"amount":"180.00","occurredOn":"2026-09-10","description":"Покупка из чека"}"""
+                )
+        ).andExpect(status().isOk)
+
+        uploadCsv(token, cardId, "split-again.csv", csv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(0))
+            .andExpect(jsonPath("$.skippedDuplicatesCount").value(1))
+        assertThat(
+            jdbcClient.sql("SELECT COUNT(*) FROM expense_allocations WHERE transaction_id = :transactionId")
+                .param("transactionId", transactionId).query(Int::class.java).single()
+        ).isEqualTo(2)
+
+        uploadCsv(
+            token,
+            secondAccountId,
+            "matching-income.csv",
+            "date;amount;description\n2026-09-11;180.00;Покупка из чека\n"
+        ).andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(1))
+        assertThat(
+            jdbcClient.sql("SELECT type FROM transactions WHERE id = :transactionId")
+                .param("transactionId", transactionId).query(String::class.java).single()
+        ).isEqualTo("EXPENSE")
+        assertThat(
+            jdbcClient.sql("SELECT COUNT(*) FROM transactions WHERE user_id = :userId AND type = 'TRANSFER'")
+                .param("userId", userId).query(Int::class.java).single()
+        ).isZero()
+    }
+
+    @Test
     fun `preserves two identical purchases in one day and skips all on re-import`() {
         val token = registerUser("csv_dup_${randomSuffix()}")
         val accountId = createAccount(token, "Карта", "CARD", "1000.00")

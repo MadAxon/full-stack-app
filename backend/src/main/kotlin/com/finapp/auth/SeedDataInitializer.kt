@@ -33,6 +33,7 @@ class SeedDataInitializer(
     private val passwordEncoder: PasswordEncoder,
     private val batchPersistence: CsvImportPersistenceRepository
 ) : ApplicationRunner {
+    @Transactional
     override fun run(args: ApplicationArguments) {
         seedIfEmpty()
     }
@@ -89,6 +90,7 @@ class SeedDataInitializer(
 
         val transactions = generateDemoTransactions(accounts, categories, now)
         batchPersistence.batchInsertTransactions(transactions)
+        batchPersistence.batchInsertExpenseAllocations(transactions)
         recalculateDemoBalances(accounts, transactions)
     }
 

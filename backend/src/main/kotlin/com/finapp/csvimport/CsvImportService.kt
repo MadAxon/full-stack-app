@@ -80,6 +80,7 @@ class CsvImportService(
             )
         jdbcAggregateTemplate.insert(batch)
         persistenceRepository.batchInsertTransactions(categorized.transactions)
+        persistenceRepository.batchInsertExpenseAllocations(categorized.transactions)
         reconciliation.balanceDeltas
             .filterKeys { it != accountId }
             .forEach { (affectedAccountId, delta) ->

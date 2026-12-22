@@ -25,7 +25,7 @@ class MonthlyReportService(private val jdbcClient: JdbcClient) {
         val incomeRows = rawRows.filter { it.type == TYPE_INCOME }
 
         val totalIncome = sumAmounts(incomeRows)
-        val totalExpense = sumAmounts(expenseRows)
+        val totalExpense = fetchTotalExpense(userId, accountId, startDate, endDate)
         val netCashflow = totalIncome.subtract(totalExpense).setScale(MONEY_SCALE, RoundingMode.HALF_UP)
         val transfersTotal = fetchTransfersTotal(userId, accountId, startDate, endDate)
 
@@ -58,22 +58,27 @@ class MonthlyReportService(private val jdbcClient: JdbcClient) {
         val accountClause = if (accountId != null) "AND t.account_id = :accountId" else ""
         val sql =
             """
-            SELECT
-                c.id AS category_id,
-                c.name AS category_name,
-                c.type,
-                c.color,
-                c.icon,
-                c.monthly_limit,
-                SUM(t.amount) AS amount
-            FROM transactions t
-            JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id
-            WHERE t.user_id = :userId
-              AND t.type IN ('INCOME', 'EXPENSE')
-              AND t.occurred_on BETWEEN :startDate AND :endDate
-              $accountClause
-            GROUP BY c.id, c.name, c.type, c.color, c.icon, c.monthly_limit
-            ORDER BY SUM(t.amount) DESC, c.name ASC
+            SELECT category_id, category_name, type, color, icon, monthly_limit, SUM(amount) AS amount
+            FROM (
+                SELECT c.id AS category_id, c.name AS category_name, c.type, c.color, c.icon,
+                       c.monthly_limit, t.amount AS amount
+                FROM transactions t
+                JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id
+                WHERE t.user_id = :userId AND t.type = 'INCOME'
+                  AND t.occurred_on BETWEEN :startDate AND :endDate
+                  $accountClause
+                UNION ALL
+                SELECT c.id AS category_id, c.name AS category_name, c.type, c.color, c.icon,
+                       c.monthly_limit, ea.amount AS amount
+                FROM transactions t
+                JOIN expense_allocations ea ON ea.transaction_id = t.id
+                JOIN categories c ON c.id = ea.category_id AND c.user_id = t.user_id
+                WHERE t.user_id = :userId AND t.type = 'EXPENSE'
+                  AND t.occurred_on BETWEEN :startDate AND :endDate
+                  $accountClause
+            ) category_amounts
+            GROUP BY category_id, category_name, type, color, icon, monthly_limit
+            ORDER BY SUM(amount) DESC, category_name ASC
             """.trimIndent()
 
         val spec =
@@ -97,6 +102,30 @@ class MonthlyReportService(private val jdbcClient: JdbcClient) {
                 )
             }
             .list()
+    }
+
+    private fun fetchTotalExpense(
+        userId: UUID,
+        accountId: UUID?,
+        startDate: LocalDate,
+        endDate: LocalDate
+    ): BigDecimal {
+        val accountClause = if (accountId != null) "AND account_id = :accountId" else ""
+        val spec = jdbcClient
+            .sql(
+                """
+                SELECT COALESCE(SUM(amount), 0.00)
+                FROM transactions
+                WHERE user_id = :userId AND type = 'EXPENSE'
+                  AND occurred_on BETWEEN :startDate AND :endDate
+                  $accountClause
+                """.trimIndent()
+            )
+            .param("userId", userId)
+            .param("startDate", startDate)
+            .param("endDate", endDate)
+        val boundSpec = if (accountId != null) spec.param("accountId", accountId) else spec
+        return boundSpec.query(BigDecimal::class.java).single().setScale(MONEY_SCALE, RoundingMode.HALF_UP)
     }
 
     private fun fetchTransfersTotal(

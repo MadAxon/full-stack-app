@@ -40,12 +40,28 @@ class SeedDataIntegrationTest : IntegrationTestBase() {
         assertThat(seededUsernames).containsExactly("clean", "demo")
     }
 
+    @Suppress("LongMethod")
     @Test
     fun `demo user has at least 220 operations over 6 months and consistent account balances`() {
         val demoId = SeedDataInitializer.DEMO_USER_ID
         val txCount = countUserTransactions(demoId)
         assertThat(txCount).isGreaterThanOrEqualTo(220)
         assertThat(countUserAccounts(demoId)).isEqualTo(3)
+        val invalidExpenseAllocations = jdbcClient
+            .sql(
+                """
+                SELECT COUNT(*)
+                FROM transactions t
+                LEFT JOIN expense_allocations ea ON ea.transaction_id = t.id
+                WHERE t.user_id = :userId AND t.type = 'EXPENSE'
+                GROUP BY t.id, t.amount
+                HAVING COUNT(ea.id) = 0 OR SUM(ea.amount) <> t.amount
+                """.trimIndent()
+            )
+            .param("userId", demoId)
+            .query(Int::class.java)
+            .list()
+        assertThat(invalidExpenseAllocations).isEmpty()
 
         val minDate =
             jdbcClient

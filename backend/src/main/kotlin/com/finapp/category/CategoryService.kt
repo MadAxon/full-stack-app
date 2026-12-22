@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional
 @Service
 class CategoryService(
     private val categoryRepository: CategoryRepository,
+    private val allocationRepository: CategoryAllocationRepository,
     private val jdbcAggregateTemplate: JdbcAggregateTemplate
 ) {
     fun getCategories(userId: UUID, type: CategoryType?): List<CategoryDto> {
@@ -111,6 +112,7 @@ class CategoryService(
         }
         val target = resolveReassignmentTarget(userId, existing, reassignToCategoryId)
         categoryRepository.reassignTransactions(userId, categoryId, target.id)
+        allocationRepository.reassignAllocations(userId, categoryId, target.id)
         categoryRepository.reassignRules(userId, categoryId, target.id)
         categoryRepository.deleteByIdAndUserId(categoryId, userId)
     }

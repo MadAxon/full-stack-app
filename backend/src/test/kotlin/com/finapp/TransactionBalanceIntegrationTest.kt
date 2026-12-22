@@ -38,6 +38,7 @@ class TransactionBalanceIntegrationTest : IntegrationTestBase() {
             """{"type":"EXPENSE","accountId":"$cardId","categoryId":"$expenseCatId",""" +
                 """"amount":"450.50","occurredOn":"2026-12-02","description":"Обед"}"""
         ).andExpect(status().isCreated)
+            .andExpect(jsonPath("$.allocations.length()").value(1))
 
         postTx(
             token,
@@ -52,6 +53,65 @@ class TransactionBalanceIntegrationTest : IntegrationTestBase() {
         mockMvc.perform(delete("/api/v1/accounts/$savingsId").header(HttpHeaders.AUTHORIZATION, "Bearer $token"))
             .andExpect(status().isConflict)
             .andExpect(jsonPath("$.code").value("ACCOUNT_HAS_TRANSACTIONS"))
+    }
+
+    @Test
+    fun `expense allocations are returned filtered replaced and deleted without multiplying balance impact`() {
+        val token = registerUser("tx_alloc_${randomSuffix()}")
+        val cardId = createAccount(token, "Карта", "CARD", "1000.00")
+        val foodId = createExpenseCategory(token, "Продукты")
+        val homeId = createExpenseCategory(token, "Дом")
+
+        val created = postTx(
+            token,
+            """{"type":"EXPENSE","accountId":"$cardId","allocations":[""" +
+                """{"categoryId":"$foodId","amount":"200.00"},{"categoryId":"$homeId","amount":"300.00"}],""" +
+                """"amount":"500.00","occurredOn":"2026-12-05","description":"Чек"}"""
+        ).andExpect(status().isCreated)
+            .andExpect(jsonPath("$.categoryId").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.allocations.length()").value(2))
+            .andReturn()
+        val txId = objectMapper.readTree(created.response.contentAsString)["id"].asText()
+        assertThat(fetchBalance(token, cardId)).isEqualTo("500.00")
+
+        mockMvc.perform(
+            get("/api/v1/transactions")
+                .param("categoryId", homeId.toString())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+        ).andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalElements").value(1))
+            .andExpect(jsonPath("$.items[0].id").value(txId))
+
+        mockMvc.perform(
+            put("/api/v1/transactions/$txId")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """{"type":"EXPENSE","accountId":"$cardId","allocations":[""" +
+                        """{"categoryId":"$foodId","amount":"250.00"},{"categoryId":"$homeId","amount":"350.00"}],""" +
+                        """"amount":"600.00","occurredOn":"2026-12-05","description":"Чек обновлён"}"""
+                )
+        ).andExpect(status().isOk)
+            .andExpect(jsonPath("$.allocations.length()").value(2))
+        assertThat(fetchBalance(token, cardId)).isEqualTo("400.00")
+
+        postTx(
+            token,
+            """{"type":"EXPENSE","accountId":"$cardId","allocations":[""" +
+                """{"categoryId":"$foodId","amount":"100.00"},{"categoryId":"$homeId","amount":"100.00"}],""" +
+                """"amount":"300.00","occurredOn":"2026-12-05","description":"Несходящаяся сумма"}"""
+        ).andExpect(status().isBadRequest)
+        assertThat(fetchBalance(token, cardId)).isEqualTo("400.00")
+
+        mockMvc.perform(delete("/api/v1/transactions/$txId").header(HttpHeaders.AUTHORIZATION, "Bearer $token"))
+            .andExpect(status().isNoContent)
+        assertThat(fetchBalance(token, cardId)).isEqualTo("1000.00")
+        assertThat(
+            jdbcClient.sql("SELECT COUNT(*) FROM expense_allocations WHERE transaction_id = :transactionId")
+                .param("transactionId", UUID.fromString(txId))
+                .query(Int::class.java)
+                .single()
+        ).isZero()
     }
 
     @Test
@@ -200,6 +260,16 @@ class TransactionBalanceIntegrationTest : IntegrationTestBase() {
             .contentType(MediaType.APPLICATION_JSON)
             .content(json)
     )
+
+    private fun createExpenseCategory(token: String, name: String): UUID {
+        val response = mockMvc.perform(
+            post("/api/v1/categories")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"name":"$name","type":"EXPENSE","color":"#4CAF50","icon":"category"}""")
+        ).andExpect(status().isCreated).andReturn()
+        return UUID.fromString(objectMapper.readTree(response.response.contentAsString)["id"].asText())
+    }
 
     private fun createAccount(token: String, name: String, type: String, balance: String): String {
         val res =

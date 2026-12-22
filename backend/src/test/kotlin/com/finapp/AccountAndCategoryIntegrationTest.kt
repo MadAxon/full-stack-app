@@ -1,5 +1,6 @@
 package com.finapp
 
+import java.math.BigDecimal
 import java.util.UUID
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -70,11 +71,17 @@ class AccountAndCategoryIntegrationTest : IntegrationTestBase() {
         jdbcClient
             .sql(
                 """
-                INSERT INTO transactions (id, user_id, type, account_id, category_id, amount, occurred_on, description)
-                VALUES (:id, :userId, 'EXPENSE', :accountId, :categoryId, 100.00, CURRENT_DATE, 'Test')
+                WITH inserted AS (
+                    INSERT INTO transactions (id, user_id, type, account_id, category_id, amount, occurred_on, description)
+                    VALUES (:id, :userId, 'EXPENSE', :accountId, :categoryId, 100.00, CURRENT_DATE, 'Test')
+                    RETURNING id
+                )
+                INSERT INTO expense_allocations (id, transaction_id, category_id, amount)
+                SELECT :allocationId, inserted.id, :categoryId, 100.00 FROM inserted
                 """.trimIndent()
             )
             .param("id", UUID.randomUUID())
+            .param("allocationId", UUID.randomUUID())
             .param("userId", userId)
             .param("accountId", UUID.fromString(cardId))
             .param("categoryId", fallbackCatId)
@@ -136,6 +143,7 @@ class AccountAndCategoryIntegrationTest : IntegrationTestBase() {
             .andExpect(jsonPath("$.code").value("SYSTEM_CATEGORY_PROTECTED"))
     }
 
+    @Suppress("LongMethod")
     @Test
     fun `deleting category in use requires reassignToCategoryId and moves transactions`() {
         val token = registerUserAndGetToken("cat_del_${randomSuffix()}")
@@ -148,14 +156,24 @@ class AccountAndCategoryIntegrationTest : IntegrationTestBase() {
         jdbcClient
             .sql(
                 """
-                INSERT INTO transactions (id, user_id, type, account_id, category_id, amount, occurred_on, description)
-                VALUES (:id, :userId, 'EXPENSE', :accountId, :categoryId, 500.00, CURRENT_DATE, 'Food')
+                WITH inserted AS (
+                    INSERT INTO transactions (id, user_id, type, account_id, category_id, amount, occurred_on, description)
+                    VALUES (:id, :userId, 'EXPENSE', :accountId, NULL, 500.00, CURRENT_DATE, 'Food')
+                    RETURNING id
+                )
+                INSERT INTO expense_allocations (id, transaction_id, category_id, amount)
+                SELECT :sourceAllocationId, inserted.id, :sourceCategoryId, 200.00 FROM inserted
+                UNION ALL
+                SELECT :targetAllocationId, inserted.id, :targetCategoryId, 300.00 FROM inserted
                 """.trimIndent()
             )
             .param("id", txId)
+            .param("sourceAllocationId", UUID.randomUUID())
+            .param("targetAllocationId", UUID.randomUUID())
             .param("userId", userId)
             .param("accountId", accountId)
-            .param("categoryId", UUID.fromString(foodId))
+            .param("sourceCategoryId", UUID.fromString(foodId))
+            .param("targetCategoryId", systemExpenseId)
             .update()
 
         mockMvc.perform(delete("/api/v1/categories/$foodId").header(HttpHeaders.AUTHORIZATION, "Bearer $token"))
@@ -168,13 +186,32 @@ class AccountAndCategoryIntegrationTest : IntegrationTestBase() {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
         ).andExpect(status().isNoContent)
 
-        val reassignedCat =
-            jdbcClient
-                .sql("SELECT category_id FROM transactions WHERE id = :txId")
-                .param("txId", txId)
-                .query(UUID::class.java)
+        val mergedAllocation = jdbcClient
+            .sql(
+                "SELECT amount FROM expense_allocations " +
+                    "WHERE transaction_id = :transactionId AND category_id = :categoryId"
+            )
+            .param("transactionId", txId)
+            .param("categoryId", systemExpenseId)
+            .query(BigDecimal::class.java)
+            .single()
+        assertThat(mergedAllocation).isEqualByComparingTo("500.00")
+        val transactionCount = jdbcClient.sql("SELECT COUNT(*) FROM transactions WHERE user_id = :userId")
+            .param("userId", userId)
+            .query(Int::class.java)
+            .single()
+        val unchangedTimestampCount = jdbcClient.sql(
+            "SELECT COUNT(*) FROM transactions " +
+                "WHERE user_id = :userId AND id <> :transactionId AND updated_at < now() - INTERVAL '1 second'"
+        ).param("userId", userId).param("transactionId", txId).query(Int::class.java).single()
+        assertThat(transactionCount).isEqualTo(1)
+        assertThat(unchangedTimestampCount).isZero()
+        assertThat(
+            jdbcClient.sql("SELECT COUNT(*) FROM expense_allocations WHERE transaction_id = :transactionId")
+                .param("transactionId", txId)
+                .query(Int::class.java)
                 .single()
-        assertThat(reassignedCat).isEqualTo(systemExpenseId)
+        ).isEqualTo(1)
     }
 
     @Test

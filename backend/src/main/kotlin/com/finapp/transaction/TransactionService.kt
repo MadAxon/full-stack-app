@@ -10,6 +10,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate
+import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional
 class TransactionService(
     private val transactionRepository: TransactionRepository,
     private val queryRepository: TransactionQueryRepository,
+    private val requestNormalizer: TransactionRequestNormalizer,
     private val jdbcAggregateTemplate: JdbcAggregateTemplate
 ) {
     fun getTransactions(filter: TransactionFilter, page: Int, size: Int): TransactionPageResponse =
@@ -46,6 +48,7 @@ class TransactionService(
             )
 
         val inserted = jdbcAggregateTemplate.insert(entity)
+        queryRepository.insertAllocations(inserted.id, userId, normalized.allocations)
         val deltas = mutableMapOf<UUID, BigDecimal>()
         accumulateImpact(deltas, inserted, 1)
         applyBalanceDeltas(userId, deltas)
@@ -80,6 +83,7 @@ class TransactionService(
         accumulateImpact(deltas, updatedEntity, 1)
 
         queryRepository.updateTransaction(updatedEntity)
+        queryRepository.replaceAllocations(transactionId, userId, normalized.allocations)
         applyBalanceDeltas(userId, deltas)
 
         return requireDto(transactionId, userId)
@@ -114,54 +118,22 @@ class TransactionService(
                 details = listOf(ErrorDetail(field = "description", reason = "length must be <= 500"))
             )
         }
-        validateTypeConstraints(userId, request)
+        val allocations = requestNormalizer.normalizeAllocations(userId, request, scaledAmount)
+        val categoryId = when (request.type) {
+            TransactionType.INCOME -> request.categoryId
+            TransactionType.EXPENSE -> allocations.singleOrNull()?.categoryId
+            TransactionType.TRANSFER -> null
+        }
         return NormalizedTransaction(
             type = request.type,
             accountId = request.accountId,
             targetAccountId = request.targetAccountId,
-            categoryId = request.categoryId,
+            categoryId = categoryId,
+            allocations = allocations,
             amount = scaledAmount,
             occurredOn = request.occurredOn,
             description = description
         )
-    }
-
-    private fun validateTypeConstraints(userId: UUID, request: SaveTransactionRequest) {
-        if (request.type == TransactionType.TRANSFER) {
-            validateTransfer(request)
-            return
-        }
-        if (request.targetAccountId != null) {
-            throw BadRequestException("Счёт зачисления указывается только для перевода")
-        }
-        val categoryId =
-            request.categoryId
-                ?: throw BadRequestException("Для операции дохода или расхода необходимо указать категорию")
-        verifyCategoryMatchesType(userId, categoryId, request.type)
-    }
-
-    private fun verifyCategoryMatchesType(userId: UUID, categoryId: UUID, type: TransactionType) {
-        val categoryType =
-            queryRepository.findCategoryTypeByIdAndUserId(categoryId, userId)
-                ?: throw NotFoundException("Категория не найдена")
-        if (categoryType != type.name) {
-            throw BadRequestException("Тип категории не соответствует типу операции")
-        }
-    }
-
-    private fun validateTransfer(request: SaveTransactionRequest) {
-        val targetId =
-            request.targetAccountId
-                ?: throw BadRequestException("Для перевода необходимо указать счёт зачисления")
-        if (targetId == request.accountId || request.categoryId != null) {
-            throw BadRequestException(
-                if (targetId == request.accountId) {
-                    "Счёт списания и счёт зачисления не должны совпадать"
-                } else {
-                    "Для перевода категория не указывается"
-                }
-            )
-        }
     }
 
     private fun requireDto(id: UUID, userId: UUID): TransactionDto = queryRepository.findDtoByIdAndUserId(id, userId)
@@ -206,6 +178,7 @@ class TransactionService(
         val accountId: UUID,
         val targetAccountId: UUID?,
         val categoryId: UUID?,
+        val allocations: List<NormalizedAllocation>,
         val amount: BigDecimal,
         val occurredOn: LocalDate,
         val description: String
@@ -217,16 +190,143 @@ class TransactionService(
     }
 }
 
+@Component
+class TransactionRequestNormalizer(private val queryRepository: TransactionQueryRepository) {
+    companion object {
+        private const val MONEY_SCALE = 2
+    }
+
+    fun normalizeAllocations(
+        userId: UUID,
+        request: SaveTransactionRequest,
+        amount: BigDecimal
+    ): List<NormalizedAllocation> = when (request.type) {
+        TransactionType.INCOME -> {
+            validateIncomeRequest(userId, request)
+            emptyList()
+        }
+        TransactionType.TRANSFER -> {
+            validateTransfer(request)
+            emptyList()
+        }
+        TransactionType.EXPENSE -> normalizeExpenseAllocations(userId, request, amount)
+    }
+
+    private fun validateIncomeRequest(userId: UUID, request: SaveTransactionRequest) {
+        if (request.allocations != null || request.targetAccountId != null) {
+            throw BadRequestException("Для дохода укажите только категорию дохода")
+        }
+        val categoryId =
+            request.categoryId ?: throw BadRequestException("Для операции дохода необходимо указать категорию")
+        verifyCategoryMatchesType(userId, categoryId, TransactionType.INCOME)
+    }
+
+    private fun normalizeExpenseAllocations(
+        userId: UUID,
+        request: SaveTransactionRequest,
+        amount: BigDecimal
+    ): List<NormalizedAllocation> {
+        validateExpenseRequestShape(request)
+        val requested = resolveExpenseAllocations(request, amount)
+        if (requested.isEmpty()) throw BadRequestException("Список долей расхода не может быть пустым")
+        val normalized = requested.map { allocation -> normalizeExpenseAllocation(userId, allocation) }
+        validateUniqueAllocationCategories(normalized)
+        validateAllocationTotal(normalized, amount)
+        return normalized
+    }
+
+    private fun validateExpenseRequestShape(request: SaveTransactionRequest) {
+        if (request.targetAccountId != null) {
+            throw BadRequestException("Счёт зачисления указывается только для перевода")
+        }
+        if (request.allocations != null && request.categoryId != null) {
+            throw BadRequestException("Укажите либо categoryId, либо allocations")
+        }
+    }
+
+    private fun resolveExpenseAllocations(
+        request: SaveTransactionRequest,
+        amount: BigDecimal
+    ): List<SaveExpenseAllocationRequest> = request.allocations ?: listOf(
+        SaveExpenseAllocationRequest(
+            categoryId =
+            request.categoryId ?: throw BadRequestException("Для расхода необходимо указать категорию или доли"),
+            amount = amount
+        )
+    )
+
+    private fun normalizeExpenseAllocation(
+        userId: UUID,
+        allocation: SaveExpenseAllocationRequest
+    ): NormalizedAllocation {
+        val amount = allocation.amount.setScale(MONEY_SCALE, RoundingMode.HALF_UP)
+        if (amount <= BigDecimal.ZERO) throw BadRequestException("Сумма доли должна быть больше 0")
+        verifyCategoryMatchesType(userId, allocation.categoryId, TransactionType.EXPENSE)
+        return NormalizedAllocation(allocation.categoryId, amount)
+    }
+
+    private fun validateUniqueAllocationCategories(allocations: List<NormalizedAllocation>) {
+        if (allocations.map { allocation -> allocation.categoryId }.toSet().size != allocations.size) {
+            throw BadRequestException("Категория не может повторяться в списке долей")
+        }
+    }
+
+    private fun validateAllocationTotal(allocations: List<NormalizedAllocation>, amount: BigDecimal) {
+        val total = allocations.fold(BigDecimal.ZERO.setScale(MONEY_SCALE)) { sum, allocation ->
+            sum.add(allocation.amount)
+        }
+        if (total.compareTo(amount) != 0) {
+            throw BadRequestException("Сумма долей должна совпадать с суммой расхода")
+        }
+    }
+
+    private fun verifyCategoryMatchesType(userId: UUID, categoryId: UUID, type: TransactionType) {
+        val categoryType =
+            queryRepository.findCategoryTypeByIdAndUserId(categoryId, userId)
+                ?: throw NotFoundException("Категория не найдена")
+        if (categoryType != type.name) {
+            throw BadRequestException("Тип категории не соответствует типу операции")
+        }
+    }
+
+    private fun validateTransfer(request: SaveTransactionRequest) {
+        val targetId =
+            request.targetAccountId
+                ?: throw BadRequestException("Для перевода необходимо указать счёт зачисления")
+        if (targetId == request.accountId || request.categoryId != null || request.allocations != null) {
+            throw BadRequestException(
+                when {
+                    targetId == request.accountId -> "Счёт списания и счёт зачисления не должны совпадать"
+                    else -> "Для перевода категория и доли не указываются"
+                }
+            )
+        }
+    }
+}
+
 data class SaveTransactionRequest(
     val type: TransactionType,
     val accountId: UUID,
     val targetAccountId: UUID? = null,
     val categoryId: UUID? = null,
+    val allocations: List<SaveExpenseAllocationRequest>? = null,
     val amount: BigDecimal,
     val occurredOn: LocalDate,
     @field:Size(max = 500, message = "описание не должно превышать 500 символов")
     val description: String? = null
 )
+
+data class SaveExpenseAllocationRequest(val categoryId: UUID, val amount: BigDecimal)
+
+data class ExpenseAllocationDto(
+    val categoryId: UUID,
+    val categoryName: String,
+    val categoryColor: String,
+    val categoryIcon: String,
+    val amount: BigDecimal
+)
+
+data class NormalizedAllocation(val categoryId: UUID, val amount: BigDecimal)
 
 data class TransactionDto(
     val id: UUID,
@@ -239,6 +339,7 @@ data class TransactionDto(
     val categoryName: String?,
     val categoryColor: String?,
     val categoryIcon: String?,
+    val allocations: List<ExpenseAllocationDto>?,
     val amount: BigDecimal,
     val occurredOn: LocalDate,
     val description: String,

@@ -115,6 +115,10 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
                   AND type = :oppositeType
                   AND source = 'CSV_IMPORT'
                   AND amount = :amount
+                  AND (
+                      type <> 'EXPENSE' OR
+                      (SELECT COUNT(*) FROM expense_allocations ea WHERE ea.transaction_id = transactions.id) <= 1
+                  )
                 ORDER BY id
                 FOR UPDATE
             """.trimIndent()
@@ -167,9 +171,10 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
         fromAccountId: UUID,
         toAccountId: UUID,
         updatedAt: Instant
-    ): Int = jdbcClient
-        .sql(
-            """
+    ): Int {
+        val updated = jdbcClient
+            .sql(
+                """
                 UPDATE transactions
                 SET type = 'TRANSFER', account_id = :fromAccountId, target_account_id = :toAccountId,
                     category_id = NULL, updated_at = :updatedAt
@@ -177,19 +182,30 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
                   AND source = 'CSV_IMPORT' AND type = :candidateType
                   AND account_id = :candidateAccountId AND amount = :candidateAmount
                   AND occurred_on = :candidateOccurredOn AND description = :candidateDescription
-            """.trimIndent()
-        )
-        .param("fromAccountId", fromAccountId)
-        .param("toAccountId", toAccountId)
-        .param("updatedAt", Timestamp.from(updatedAt))
-        .param("transactionId", candidate.id)
-        .param("userId", userId)
-        .param("candidateType", candidate.type.name)
-        .param("candidateAccountId", candidate.accountId)
-        .param("candidateAmount", candidate.amount)
-        .param("candidateOccurredOn", candidate.occurredOn)
-        .param("candidateDescription", candidate.description)
-        .update()
+                  AND (
+                      type <> 'EXPENSE' OR
+                      (SELECT COUNT(*) FROM expense_allocations ea WHERE ea.transaction_id = transactions.id) <= 1
+                  )
+                """.trimIndent()
+            )
+            .param("fromAccountId", fromAccountId)
+            .param("toAccountId", toAccountId)
+            .param("updatedAt", Timestamp.from(updatedAt))
+            .param("transactionId", candidate.id)
+            .param("userId", userId)
+            .param("candidateType", candidate.type.name)
+            .param("candidateAccountId", candidate.accountId)
+            .param("candidateAmount", candidate.amount)
+            .param("candidateOccurredOn", candidate.occurredOn)
+            .param("candidateDescription", candidate.description)
+            .update()
+        if (updated == 1) {
+            jdbcClient.sql("DELETE FROM expense_allocations WHERE transaction_id = :transactionId")
+                .param("transactionId", candidate.id)
+                .update()
+        }
+        return updated
+    }
 
     fun adjustAccountBalance(userId: UUID, accountId: UUID, delta: BigDecimal) {
         if (delta.compareTo(BigDecimal.ZERO) != 0) {
@@ -285,6 +301,18 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
         }
     }
 
+    fun batchInsertExpenseAllocations(transactions: List<TransactionEntity>) {
+        val expenses = transactions.filter { it.type == TransactionType.EXPENSE }
+        if (expenses.isEmpty()) return
+        val sql = "INSERT INTO expense_allocations (id, transaction_id, category_id, amount) VALUES (?, ?, ?, ?)"
+        jdbcTemplate.batchUpdate(sql, expenses, BATCH_SIZE) { ps, tx ->
+            ps.setObject(EXPENSE_ALLOCATION_ID_PARAMETER, UUID.randomUUID())
+            ps.setObject(EXPENSE_ALLOCATION_TRANSACTION_PARAMETER, tx.id)
+            ps.setObject(EXPENSE_ALLOCATION_CATEGORY_PARAMETER, requireNotNull(tx.categoryId))
+            ps.setBigDecimal(EXPENSE_ALLOCATION_AMOUNT_PARAMETER, tx.amount)
+        }
+    }
+
     fun updateAccountBalanceAndFetch(userId: UUID, accountId: UUID, delta: BigDecimal): BigDecimal {
         if (delta.compareTo(BigDecimal.ZERO) != 0) {
             jdbcClient
@@ -306,5 +334,9 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
     companion object {
         private const val MONEY_SCALE = 2
         private const val BATCH_SIZE = 100
+        private const val EXPENSE_ALLOCATION_ID_PARAMETER = 1
+        private const val EXPENSE_ALLOCATION_TRANSACTION_PARAMETER = 2
+        private const val EXPENSE_ALLOCATION_CATEGORY_PARAMETER = 3
+        private const val EXPENSE_ALLOCATION_AMOUNT_PARAMETER = 4
     }
 }

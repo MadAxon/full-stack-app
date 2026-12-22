@@ -16,6 +16,46 @@ class BudgetAndReportIntegrationTest : IntegrationTestBase() {
     private lateinit var jdbcClient: JdbcClient
 
     @Test
+    fun `expense allocations distribute budget and report totals by category while total is counted once`() {
+        val token = registerUser("split_rep_${randomSuffix()}")
+        val cardId = createAccount(token, "Карта", "CARD", "5000.00")
+        val foodId = createExpenseCategory(token, "Продукты", "1000.00")
+        val homeId = createExpenseCategory(token, "Дом", "1000.00")
+        val payload =
+            """{"type":"EXPENSE","accountId":"$cardId","allocations":[""" +
+                """{"categoryId":"$foodId","amount":"200.00"},{"categoryId":"$homeId","amount":"300.00"}],""" +
+                """"amount":"500.00","occurredOn":"2026-12-05","description":"Общий чек"}"""
+        mockMvc.perform(
+            post("/api/v1/transactions")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(payload)
+        ).andExpect(status().isCreated)
+
+        mockMvc.perform(
+            get("/api/v1/budgets")
+                .param("month", "2026-12")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+        ).andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalSpent").value("500.00"))
+            .andExpect(jsonPath("$.items.length()").value(2))
+            .andExpect(jsonPath("$.items[0].spent").value("300.00"))
+            .andExpect(jsonPath("$.items[1].spent").value("200.00"))
+
+        mockMvc.perform(
+            get("/api/v1/reports/monthly")
+                .param("month", "2026-12")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+        ).andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalExpense").value("500.00"))
+            .andExpect(jsonPath("$.expenseBreakdown.length()").value(2))
+            .andExpect(jsonPath("$.expenseBreakdown[0].amount").value("300.00"))
+            .andExpect(jsonPath("$.expenseBreakdown[1].amount").value("200.00"))
+            .andExpect(jsonPath("$.expenseBreakdown[0].sharePercent").value(60.0))
+            .andExpect(jsonPath("$.expenseBreakdown[1].sharePercent").value(40.0))
+    }
+
+    @Test
     fun `budgets calculate OK, WARNING, EXCEEDED, exclude TRANSFER, and support includeUnbudgeted`() {
         val token = registerUser("bdg_${randomSuffix()}")
         val cardId = createAccount(token, "Карта", "CARD", "50000.00")

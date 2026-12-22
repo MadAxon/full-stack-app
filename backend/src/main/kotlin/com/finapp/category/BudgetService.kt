@@ -24,10 +24,7 @@ class BudgetService(private val jdbcClient: JdbcClient) {
                 .mapNotNull { it.monthlyLimit }
                 .fold(BigDecimal.ZERO) { acc, value -> acc.add(value) }
                 .setScale(MONEY_SCALE, RoundingMode.HALF_UP)
-        val totalSpent =
-            rows
-                .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.spent) }
-                .setScale(MONEY_SCALE, RoundingMode.HALF_UP)
+        val totalSpent = fetchTotalSpent(userId, yearMonth.atDay(1), yearMonth.atEndOfMonth())
 
         return BudgetSummaryResponse(
             month = yearMonth.toString(),
@@ -36,6 +33,22 @@ class BudgetService(private val jdbcClient: JdbcClient) {
             items = rows
         )
     }
+
+    private fun fetchTotalSpent(userId: UUID, startDate: LocalDate, endDate: LocalDate): BigDecimal = jdbcClient
+        .sql(
+            """
+            SELECT COALESCE(SUM(amount), 0.00)
+            FROM transactions
+            WHERE user_id = :userId AND type = 'EXPENSE'
+              AND occurred_on BETWEEN :startDate AND :endDate
+            """.trimIndent()
+        )
+        .param("userId", userId)
+        .param("startDate", startDate)
+        .param("endDate", endDate)
+        .query(BigDecimal::class.java)
+        .single()
+        .setScale(MONEY_SCALE, RoundingMode.HALF_UP)
 
     private fun fetchBudgetItems(
         userId: UUID,
@@ -51,18 +64,21 @@ class BudgetService(private val jdbcClient: JdbcClient) {
                     c.color,
                     c.icon,
                     c.monthly_limit,
-                    COALESCE(SUM(t.amount), 0.00) AS spent
+                    COALESCE(SUM(ea.amount), 0.00) AS spent
                 FROM categories c
-                LEFT JOIN transactions t
-                    ON t.category_id = c.id
-                    AND t.user_id = c.user_id
-                    AND t.type = 'EXPENSE'
-                    AND t.occurred_on BETWEEN :startDate AND :endDate
+                LEFT JOIN (
+                    SELECT ea.category_id, ea.amount
+                    FROM expense_allocations ea
+                    JOIN transactions tx ON tx.id = ea.transaction_id
+                    WHERE tx.user_id = :userId
+                      AND tx.type = 'EXPENSE'
+                      AND tx.occurred_on BETWEEN :startDate AND :endDate
+                ) ea ON ea.category_id = c.id
                 WHERE c.user_id = :userId
                   AND c.type = 'EXPENSE'
                   AND (:includeUnbudgeted = TRUE OR c.monthly_limit IS NOT NULL)
                 GROUP BY c.id, c.name, c.color, c.icon, c.monthly_limit
-                ORDER BY c.monthly_limit IS NULL ASC, COALESCE(SUM(t.amount), 0.00) DESC, c.name ASC
+                ORDER BY c.monthly_limit IS NULL ASC, COALESCE(SUM(ea.amount), 0.00) DESC, c.name ASC
             """.trimIndent()
         )
         .param("userId", userId)
