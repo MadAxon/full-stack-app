@@ -87,6 +87,139 @@ class CsvDeduplicationIntegrationTest : IntegrationTestBase() {
             .andExpect(jsonPath("$.newAccountBalance").value("2640.00"))
     }
 
+    @Suppress("LongMethod")
+    @Test
+    fun `reconciles matching transfers and keeps a same-amount purchase`() {
+        val token = registerUser("csv_transfer_${randomSuffix()}")
+        val userId = fetchUserId(token)
+        val spendingAccountId = createAccount(token, "Основной счёт", "CARD", "20000.00")
+        val savingsAccountId = createAccount(token, "Накопительный счёт", "SAVINGS", "10000.00")
+        val purchaseCategoryId = createExpenseCategory(token, "Покупки", "10000.00")
+        createRule(token, purchaseCategoryId, "покупка", "EXPENSE", 10)
+        val transferDescription = "Перевод между своими счетами"
+        val expenseCsv =
+            "date;amount;description\n" +
+                "2026-10-10;-5000.00;$transferDescription\n" +
+                "2026-10-10;-5000.00;Покупка ноутбука\n"
+        val incomeCsv = "date;amount;description\n2026-10-11;5000.00;$transferDescription\n"
+
+        uploadCsv(token, spendingAccountId, "spending.csv", expenseCsv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(2))
+            .andExpect(jsonPath("$.newAccountBalance").value("10000.00"))
+        uploadCsv(token, savingsAccountId, "savings.csv", incomeCsv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(1))
+            .andExpect(jsonPath("$.skippedDuplicatesCount").value(0))
+            .andExpect(jsonPath("$.newAccountBalance").value("15000.00"))
+
+        val transferCount = jdbcClient
+            .sql("SELECT COUNT(*) FROM transactions WHERE user_id = :userId AND type = 'TRANSFER'")
+            .param("userId", userId)
+            .query(Int::class.java)
+            .single()
+        val expenseCount = jdbcClient
+            .sql("SELECT COUNT(*) FROM transactions WHERE user_id = :userId AND type = 'EXPENSE'")
+            .param("userId", userId)
+            .query(Int::class.java)
+            .single()
+        assertThat(transferCount).isEqualTo(1)
+        assertThat(expenseCount).isEqualTo(1)
+
+        mockMvc.perform(
+            get("/api/v1/reports/monthly")
+                .param("month", "2026-10")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalIncome").value("0.00"))
+            .andExpect(jsonPath("$.totalExpense").value("5000.00"))
+            .andExpect(jsonPath("$.transfersTotal").value("5000.00"))
+        mockMvc.perform(
+            get("/api/v1/budgets")
+                .param("month", "2026-10")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.totalSpent").value("5000.00"))
+
+        uploadCsv(token, savingsAccountId, "savings.csv", incomeCsv)
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(0))
+            .andExpect(jsonPath("$.skippedDuplicatesCount").value(1))
+            .andExpect(jsonPath("$.newAccountBalance").value("15000.00"))
+    }
+
+    @Suppress("LongMethod")
+    @Test
+    fun `does not reconcile manual or ambiguous transfers`() {
+        val token = registerUser("csv_ambiguous_${randomSuffix()}")
+        val userId = fetchUserId(token)
+        val incomeAccountId = createAccount(token, "Доходы", "CARD", "0.00")
+        val firstExpenseAccountId = createAccount(token, "Первая карта", "CARD", "10000.00")
+        val secondExpenseAccountId = createAccount(token, "Вторая карта", "CARD", "10000.00")
+        val manualExpenseAccountId = createAccount(token, "Наличные", "CASH", "10000.00")
+        val expenseCategoryId = fetchSystemCategoryId(userId, "EXPENSE")
+        val description = "Перевод между своими счетами"
+
+        uploadCsv(
+            token,
+            firstExpenseAccountId,
+            "first.csv",
+            "date;amount;description\n2026-10-10;-5000.00;$description\n"
+        )
+            .andExpect(status().isOk)
+        uploadCsv(
+            token,
+            secondExpenseAccountId,
+            "second.csv",
+            "date;amount;description\n2026-10-10;-5000.00;$description\n"
+        )
+            .andExpect(status().isOk)
+        mockMvc.perform(
+            post("/api/v1/transactions")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """{"type":"EXPENSE","accountId":"$manualExpenseAccountId","categoryId":"$expenseCategoryId",""" +
+                        """"amount":"7000.00","occurredOn":"2026-10-10","description":"$description"}"""
+                )
+        ).andExpect(status().isCreated)
+
+        uploadCsv(
+            token,
+            incomeAccountId,
+            "manual-income.csv",
+            "date;amount;description\n2026-10-12;7000.00;$description\n"
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(1))
+            .andExpect(jsonPath("$.newAccountBalance").value("7000.00"))
+
+        uploadCsv(
+            token,
+            incomeAccountId,
+            "ambiguous-income.csv",
+            "date;amount;description\n2026-10-11;5000.00;$description\n"
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.importedCount").value(1))
+            .andExpect(jsonPath("$.newAccountBalance").value("12000.00"))
+
+        val transferCount = jdbcClient
+            .sql("SELECT COUNT(*) FROM transactions WHERE user_id = :userId AND type = 'TRANSFER'")
+            .param("userId", userId)
+            .query(Int::class.java)
+            .single()
+        assertThat(transferCount).isZero()
+        val incomeCount = jdbcClient
+            .sql("SELECT COUNT(*) FROM transactions WHERE user_id = :userId AND type = 'INCOME'")
+            .param("userId", userId)
+            .query(Int::class.java)
+            .single()
+        assertThat(incomeCount).isEqualTo(2)
+    }
+
     @Test
     fun `rejects invalid CSV atomically and isolates target account by user`() {
         val tokenA = registerUser("csv_a_${randomSuffix()}")
@@ -132,13 +265,14 @@ class CsvDeduplicationIntegrationTest : IntegrationTestBase() {
         return objectMapper.readTree(res.response.contentAsString)["id"].asText()
     }
 
-    private fun createExpenseCategory(token: String, name: String): UUID {
+    private fun createExpenseCategory(token: String, name: String, monthlyLimit: String? = null): UUID {
+        val limitPart = monthlyLimit?.let { "\"monthlyLimit\":\"$it\"," } ?: ""
         val res =
             mockMvc.perform(
                 post("/api/v1/categories")
                     .header(HttpHeaders.AUTHORIZATION, "Bearer $token")
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content("""{"name":"$name","type":"EXPENSE","color":"#FF9800","icon":"coffee"}""")
+                    .content("""{"name":"$name","type":"EXPENSE",$limitPart"color":"#FF9800","icon":"coffee"}""")
             ).andExpect(status().isCreated).andReturn()
         return UUID.fromString(objectMapper.readTree(res.response.contentAsString)["id"].asText())
     }

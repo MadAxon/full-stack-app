@@ -20,57 +20,123 @@ import org.springframework.web.multipart.MultipartFile
 class CsvImportService(
     private val parser: CsvStatementParser,
     private val autoMatcher: CategoryAutoMatcher,
+    private val transferDescriptionMatcher: TransferDescriptionMatcher,
     private val importBatchRepository: ImportBatchRepository,
     private val persistenceRepository: CsvImportPersistenceRepository,
     private val jdbcAggregateTemplate: JdbcAggregateTemplate
 ) {
     @Transactional
     fun importCsv(userId: UUID, accountId: UUID, file: MultipartFile): ImportCsvResponse {
-        val parsedRows = parser.parse(readFileBytes(file))
-        val sanitizedFileName = sanitizeFileName(file.originalFilename)
-        if (!persistenceRepository.lockAccount(userId, accountId)) {
-            throw NotFoundException("Счёт не найден")
+        val fileBytes = readFileBytes(file)
+        val parsedRows = parser.parse(fileBytes)
+        if (!persistenceRepository.lockUser(userId)) {
+            throw NotFoundException("Пользователь не найден")
         }
 
-        val rowsToInsert = filterNewRowsByMultisetDiff(userId, accountId, parsedRows)
-        val skippedDuplicatesCount = parsedRows.size - rowsToInsert.size
-        val batchId = UUID.randomUUID()
+        val initialRowsToInsert = filterNewRowsByMultisetDiff(userId, accountId, parsedRows)
+        val fileName = sanitizeFileName(file.originalFilename)
         val now = Instant.now()
-        val categorized = buildCategorizedTransactions(userId, accountId, batchId, rowsToInsert, now)
+        val reconciliation = reconcileAndLock(userId, accountId, initialRowsToInsert, parsedRows, now)
+        val request = ImportPersistenceRequest(
+            userId = userId,
+            accountId = accountId,
+            fileName = fileName,
+            parsedRows = parsedRows,
+            batchId = UUID.randomUUID(),
+            now = now,
+            reconciliation = reconciliation
+        )
+        return persistImport(request)
+    }
 
+    private fun persistImport(request: ImportPersistenceRequest): ImportCsvResponse {
+        val userId = request.userId
+        val accountId = request.accountId
+        val parsedRows = request.parsedRows
+        val batchId = request.batchId
+        val now = request.now
+        val reconciliation = request.reconciliation
+        val categorized =
+            buildCategorizedTransactions(
+                userId,
+                accountId,
+                batchId,
+                reconciliation.rowsToInsert,
+                now
+            )
         val batch =
             ImportBatchEntity(
                 id = batchId,
                 userId = userId,
                 accountId = accountId,
-                fileName = sanitizedFileName,
+                fileName = request.fileName,
                 totalRows = parsedRows.size,
-                importedCount = categorized.transactions.size,
-                skippedDuplicatesCount = skippedDuplicatesCount,
+                importedCount = categorized.transactions.size + reconciliation.convertedRowsCount,
+                skippedDuplicatesCount =
+                parsedRows.size - categorized.transactions.size - reconciliation.convertedRowsCount,
                 autoCategorizedCount = categorized.autoCategorizedCount,
                 uncategorizedCount = categorized.uncategorizedCount,
                 createdAt = now
             )
         jdbcAggregateTemplate.insert(batch)
         persistenceRepository.batchInsertTransactions(categorized.transactions)
+        reconciliation.balanceDeltas
+            .filterKeys { it != accountId }
+            .forEach { (affectedAccountId, delta) ->
+                persistenceRepository.adjustAccountBalance(userId, affectedAccountId, delta)
+            }
+        val accountDelta = computeBalanceDelta(categorized.transactions)
+            .add(reconciliation.balanceDeltas[accountId] ?: BigDecimal.ZERO)
+        val newBalance = persistenceRepository.updateAccountBalanceAndFetch(userId, accountId, accountDelta)
+        return batch.toResponse(newBalance)
+    }
 
-        val newBalance =
-            persistenceRepository.updateAccountBalanceAndFetch(
-                userId,
-                accountId,
-                computeBalanceDelta(categorized.transactions)
-            )
-        return ImportCsvResponse(
-            batchId = batch.id,
-            accountId = batch.accountId,
-            fileName = batch.fileName,
-            totalRows = batch.totalRows,
-            importedCount = batch.importedCount,
-            skippedDuplicatesCount = batch.skippedDuplicatesCount,
-            autoCategorizedCount = batch.autoCategorizedCount,
-            uncategorizedCount = batch.uncategorizedCount,
-            newAccountBalance = newBalance
-        )
+    private fun ImportBatchEntity.toResponse(newBalance: BigDecimal) = ImportCsvResponse(
+        batchId = id,
+        accountId = accountId,
+        fileName = fileName,
+        totalRows = totalRows,
+        importedCount = importedCount,
+        skippedDuplicatesCount = skippedDuplicatesCount,
+        autoCategorizedCount = autoCategorizedCount,
+        uncategorizedCount = uncategorizedCount,
+        newAccountBalance = newBalance
+    )
+
+    private fun reconcileAndLock(
+        userId: UUID,
+        accountId: UUID,
+        initialRows: List<ParsedCsvRow>,
+        parsedRows: List<ParsedCsvRow>,
+        now: Instant
+    ): TransferReconciliation {
+        val initial = reconcileTransferRows(userId, accountId, initialRows)
+        val lockedAccountIds = persistenceRepository.lockAccountsInOrder(userId, initial.affectedAccountIds)
+        if (lockedAccountIds.size != initial.affectedAccountIds.size) {
+            throw NotFoundException("Счёт не найден")
+        }
+
+        val finalRows = filterNewRowsByMultisetDiff(userId, accountId, parsedRows)
+        val final = reconcileTransferRows(userId, accountId, finalRows)
+        if (!lockedAccountIds.containsAll(final.affectedAccountIds) ||
+            final.pendingConversions.map { it.candidate.id } != initial.pendingConversions.map { it.candidate.id }
+        ) {
+            error("CSV transfer candidates changed after account locking")
+        }
+        final.pendingConversions.forEach { conversion ->
+            if (
+                persistenceRepository.convertToTransfer(
+                    userId = userId,
+                    candidate = conversion.candidate,
+                    fromAccountId = conversion.fromAccountId,
+                    toAccountId = conversion.toAccountId,
+                    updatedAt = now
+                ) != 1
+            ) {
+                error("CSV transfer candidate changed while locked")
+            }
+        }
+        return final
     }
 
     private fun buildCategorizedTransactions(
@@ -107,10 +173,83 @@ class CsvImportService(
         return CategorizedBatch(transactions, autoCategorizedCount, uncategorizedCount)
     }
 
+    private data class ImportPersistenceRequest(
+        val userId: UUID,
+        val accountId: UUID,
+        val fileName: String,
+        val parsedRows: List<ParsedCsvRow>,
+        val batchId: UUID,
+        val now: Instant,
+        val reconciliation: TransferReconciliation
+    )
+
     private data class CategorizedBatch(
         val transactions: List<TransactionEntity>,
         val autoCategorizedCount: Int,
         val uncategorizedCount: Int
+    )
+
+    private fun reconcileTransferRows(userId: UUID, accountId: UUID, rows: List<ParsedCsvRow>): TransferReconciliation {
+        val rowsToInsert = mutableListOf<ParsedCsvRow>()
+        val pendingConversions = mutableListOf<PendingTransferConversion>()
+        val claimedCandidateIds = mutableSetOf<UUID>()
+        val balanceDeltas = mutableMapOf<UUID, BigDecimal>()
+        for (row in rows) {
+            val oppositeType =
+                when (row.type) {
+                    TransactionType.EXPENSE -> TransactionType.INCOME
+                    TransactionType.INCOME -> TransactionType.EXPENSE
+                    TransactionType.TRANSFER -> error("CSV rows cannot be transfers")
+                }
+            val candidateMatches =
+                persistenceRepository
+                    .findTransferCandidates(userId, accountId, oppositeType, row.absAmount)
+                    .filter { transferDescriptionMatcher.matches(it.description, row.description) }
+
+            if (candidateMatches.size != 1 || candidateMatches.single().id in claimedCandidateIds) {
+                rowsToInsert += row
+                continue
+            }
+
+            val candidate = candidateMatches.single()
+            claimedCandidateIds += candidate.id
+            val fromAccountId = if (row.type == TransactionType.EXPENSE) accountId else candidate.accountId
+            val toAccountId = if (row.type == TransactionType.INCOME) accountId else candidate.accountId
+            pendingConversions += PendingTransferConversion(candidate, fromAccountId, toAccountId)
+            val rowDelta = if (row.type == TransactionType.EXPENSE) row.absAmount.negate() else row.absAmount
+            balanceDeltas.merge(accountId, rowDelta, BigDecimal::add)
+        }
+
+        val affectedAccountIds =
+            pendingConversions.flatMap { listOf(it.fromAccountId, it.toAccountId) }.toSet() + accountId
+        return TransferReconciliation(
+            rowsToInsert = rowsToInsert,
+            pendingConversions = pendingConversions,
+            affectedAccountIds = affectedAccountIds,
+            convertedRowsCount = pendingConversions.size,
+            balanceDeltas = balanceDeltas
+        )
+    }
+
+    private fun transferRepresentsRow(transfer: ExistingTransferRow, accountId: UUID, type: TransactionType): Boolean =
+        when (type) {
+            TransactionType.EXPENSE -> transfer.accountId == accountId
+            TransactionType.INCOME -> transfer.targetAccountId == accountId
+            TransactionType.TRANSFER -> false
+        }
+
+    private data class PendingTransferConversion(
+        val candidate: TransferCandidateRow,
+        val fromAccountId: UUID,
+        val toAccountId: UUID
+    )
+
+    private data class TransferReconciliation(
+        val rowsToInsert: List<ParsedCsvRow>,
+        val pendingConversions: List<PendingTransferConversion>,
+        val affectedAccountIds: Set<UUID>,
+        val convertedRowsCount: Int,
+        val balanceDeltas: Map<UUID, BigDecimal>
     )
 
     fun getImportHistory(userId: UUID): List<ImportBatchDto> =
@@ -143,8 +282,24 @@ class CsvImportService(
                 .groupingBy { dedupKey(it.occurredOn, it.type, it.amount, it.description) }
                 .eachCount()
 
+        val existingTransfers = persistenceRepository.findExistingTransfersForAccount(userId, accountId)
+            .toMutableList()
+        val transferMatchedRows = mutableSetOf<Int>()
+        for ((index, row) in parsedRows.withIndex()) {
+            val transferIndex = existingTransfers.indexOfFirst { transfer ->
+                transfer.amount.compareTo(row.absAmount) == 0 &&
+                    transferRepresentsRow(transfer, accountId, row.type) &&
+                    transferDescriptionMatcher.matches(transfer.description, row.description)
+            }
+            if (transferIndex >= 0) {
+                existingTransfers.removeAt(transferIndex)
+                transferMatchedRows += index
+            }
+        }
+        val remainingRows = parsedRows.filterIndexed { index, _ -> index !in transferMatchedRows }
+
         val groupedCsvRows =
-            parsedRows.groupByTo(LinkedHashMap()) { row ->
+            remainingRows.groupByTo(LinkedHashMap()) { row ->
                 dedupKey(row.occurredOn, row.type, row.absAmount, row.description)
             }
 

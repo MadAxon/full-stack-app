@@ -6,6 +6,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.sql.Date
 import java.sql.Timestamp
+import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import org.springframework.data.jdbc.repository.query.Query
@@ -26,19 +27,46 @@ data class ExistingTransactionKeyRow(
     val description: String
 )
 
+data class TransferCandidateRow(
+    val id: UUID,
+    val type: TransactionType,
+    val accountId: UUID,
+    val amount: BigDecimal,
+    val occurredOn: LocalDate,
+    val description: String
+)
+
+data class ExistingTransferRow(
+    val id: UUID,
+    val accountId: UUID,
+    val targetAccountId: UUID,
+    val amount: BigDecimal,
+    val description: String
+)
+
 data class FallbackCategories(val expenseCategoryId: UUID, val incomeCategoryId: UUID)
 
 data class OrderedRuleRow(val categoryId: UUID, val keyword: String, val direction: TransactionType)
 
 @Repository
 class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private val jdbcTemplate: JdbcTemplate) {
-    fun lockAccount(userId: UUID, accountId: UUID): Boolean = jdbcClient
-        .sql("SELECT id FROM accounts WHERE id = :accountId AND user_id = :userId FOR UPDATE")
-        .param("accountId", accountId)
+    fun lockUser(userId: UUID): Boolean = jdbcClient
+        .sql("SELECT id FROM users WHERE id = :userId FOR UPDATE")
         .param("userId", userId)
         .query(UUID::class.java)
         .optional()
         .isPresent
+
+    fun lockAccountsInOrder(userId: UUID, accountIds: Set<UUID>): Set<UUID> {
+        if (accountIds.isEmpty()) return emptySet()
+        return jdbcClient
+            .sql("SELECT id FROM accounts WHERE user_id = :userId AND id IN (:accountIds) ORDER BY id FOR UPDATE")
+            .param("userId", userId)
+            .param("accountIds", accountIds)
+            .query(UUID::class.java)
+            .list()
+            .toSet()
+    }
 
     fun findExistingKeysInRange(
         userId: UUID,
@@ -54,6 +82,8 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
                   AND account_id = :accountId
                   AND occurred_on BETWEEN :minDate AND :maxDate
                   AND type IN ('INCOME', 'EXPENSE')
+                ORDER BY id
+                FOR UPDATE
             """.trimIndent()
         )
         .param("userId", userId)
@@ -69,6 +99,116 @@ class CsvImportPersistenceRepository(private val jdbcClient: JdbcClient, private
             )
         }
         .list()
+
+    fun findTransferCandidates(
+        userId: UUID,
+        accountId: UUID,
+        oppositeType: TransactionType,
+        amount: BigDecimal
+    ): List<TransferCandidateRow> = jdbcClient
+        .sql(
+            """
+                SELECT id, type, account_id, amount, occurred_on, description
+                FROM transactions
+                WHERE user_id = :userId
+                  AND account_id <> :accountId
+                  AND type = :oppositeType
+                  AND source = 'CSV_IMPORT'
+                  AND amount = :amount
+                ORDER BY id
+                FOR UPDATE
+            """.trimIndent()
+        )
+        .param("userId", userId)
+        .param("accountId", accountId)
+        .param("oppositeType", oppositeType.name)
+        .param("amount", amount)
+        .query { rs, _ ->
+            TransferCandidateRow(
+                id = rs.getObject("id", UUID::class.java),
+                type = TransactionType.valueOf(rs.getString("type")),
+                accountId = rs.getObject("account_id", UUID::class.java),
+                amount = rs.getBigDecimal("amount").setScale(MONEY_SCALE, RoundingMode.HALF_UP),
+                occurredOn = rs.getDate("occurred_on").toLocalDate(),
+                description = rs.getString("description")
+            )
+        }
+        .list()
+
+    fun findExistingTransfersForAccount(userId: UUID, accountId: UUID): List<ExistingTransferRow> = jdbcClient
+        .sql(
+            """
+                SELECT id, account_id, target_account_id, amount, description
+                FROM transactions
+                WHERE user_id = :userId
+                  AND type = 'TRANSFER'
+                  AND (account_id = :accountId OR target_account_id = :accountId)
+                  AND source = 'CSV_IMPORT'
+                ORDER BY id
+                FOR UPDATE
+            """.trimIndent()
+        )
+        .param("userId", userId)
+        .param("accountId", accountId)
+        .query { rs, _ ->
+            ExistingTransferRow(
+                id = rs.getObject("id", UUID::class.java),
+                accountId = rs.getObject("account_id", UUID::class.java),
+                targetAccountId = rs.getObject("target_account_id", UUID::class.java),
+                amount = rs.getBigDecimal("amount").setScale(MONEY_SCALE, RoundingMode.HALF_UP),
+                description = rs.getString("description")
+            )
+        }
+        .list()
+
+    fun convertToTransfer(
+        userId: UUID,
+        candidate: TransferCandidateRow,
+        fromAccountId: UUID,
+        toAccountId: UUID,
+        updatedAt: Instant
+    ): Int = jdbcClient
+        .sql(
+            """
+                UPDATE transactions
+                SET type = 'TRANSFER', account_id = :fromAccountId, target_account_id = :toAccountId,
+                    category_id = NULL, updated_at = :updatedAt
+                WHERE id = :transactionId AND user_id = :userId
+                  AND source = 'CSV_IMPORT' AND type = :candidateType
+                  AND account_id = :candidateAccountId AND amount = :candidateAmount
+                  AND occurred_on = :candidateOccurredOn AND description = :candidateDescription
+            """.trimIndent()
+        )
+        .param("fromAccountId", fromAccountId)
+        .param("toAccountId", toAccountId)
+        .param("updatedAt", Timestamp.from(updatedAt))
+        .param("transactionId", candidate.id)
+        .param("userId", userId)
+        .param("candidateType", candidate.type.name)
+        .param("candidateAccountId", candidate.accountId)
+        .param("candidateAmount", candidate.amount)
+        .param("candidateOccurredOn", candidate.occurredOn)
+        .param("candidateDescription", candidate.description)
+        .update()
+
+    fun adjustAccountBalance(userId: UUID, accountId: UUID, delta: BigDecimal) {
+        if (delta.compareTo(BigDecimal.ZERO) != 0) {
+            jdbcClient
+                .sql("UPDATE accounts SET balance = balance + :delta WHERE id = :accountId AND user_id = :userId")
+                .param("delta", delta)
+                .param("accountId", accountId)
+                .param("userId", userId)
+                .update()
+        }
+    }
+
+    fun fetchAccountBalance(userId: UUID, accountId: UUID): BigDecimal = jdbcClient
+        .sql("SELECT balance FROM accounts WHERE id = :accountId AND user_id = :userId")
+        .param("accountId", accountId)
+        .param("userId", userId)
+        .query(BigDecimal::class.java)
+        .single()
+        .setScale(MONEY_SCALE, RoundingMode.HALF_UP)
 
     fun findOrderedRules(userId: UUID): List<OrderedRuleRow> = jdbcClient
         .sql(
