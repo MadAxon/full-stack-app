@@ -82,6 +82,8 @@ jobs:
       - name: Set up Android SDK
         if: steps.check.outputs.exists == 'true'
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
 
       - name: Set up Gradle
         if: steps.check.outputs.exists == 'true'
