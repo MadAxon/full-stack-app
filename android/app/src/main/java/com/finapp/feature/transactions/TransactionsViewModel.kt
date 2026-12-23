@@ -7,6 +7,7 @@ import com.finapp.R
 import com.finapp.core.network.ApiResult
 import com.finapp.core.network.dto.AccountDto
 import com.finapp.core.network.dto.CategoryDto
+import com.finapp.core.network.dto.ExpenseAllocationRequest
 import com.finapp.core.network.dto.TransactionDto
 import com.finapp.core.network.dto.TransactionRequest
 import com.finapp.core.preferences.AppPreferencesRepository
@@ -15,7 +16,6 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.format.DateTimeParseException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +43,8 @@ data class TransactionFilters(
     val search: String = ""
 )
 
+data class TransactionAllocationEditorState(val categoryId: String = "", val amount: String = "")
+
 data class TransactionEditorState(
     val id: String? = null,
     val type: String = TransactionType.EXPENSE,
@@ -50,6 +52,7 @@ data class TransactionEditorState(
     val accountId: String = "",
     val targetAccountId: String = "",
     val categoryId: String = "",
+    val allocations: List<TransactionAllocationEditorState> = listOf(TransactionAllocationEditorState()),
     val occurredOn: String = LocalDate.now().toString(),
     val description: String = ""
 )
@@ -66,49 +69,99 @@ object TransactionType {
 }
 
 object TransactionValidator {
-    @Suppress("ReturnCount")
     fun validate(editor: TransactionEditorState): TransactionValidation {
-        val amount = runCatching {
-            BigDecimal(editor.amount.trim().replace(',', '.')).setScale(2, RoundingMode.HALF_UP)
-        }.getOrNull()
-        if (amount == null || amount <= BigDecimal.ZERO) {
-            return TransactionValidation(R.string.transactions_error_amount_positive)
-        }
-        if (editor.type !in TransactionType.values) {
+        val amount = parseAmount(editor.amount)
+            ?: return TransactionValidation(R.string.transactions_error_amount_positive)
+        if (amount <= BigDecimal.ZERO) return TransactionValidation(R.string.transactions_error_amount_positive)
+        if (editor.type !in
+            TransactionType.values
+        ) {
             return TransactionValidation(R.string.transactions_error_type_invalid)
         }
-        if (editor.accountId.isBlank()) {
-            return TransactionValidation(R.string.transactions_error_account_required)
+        if (editor.accountId.isBlank()) return TransactionValidation(R.string.transactions_error_account_required)
+        val date = runCatching { LocalDate.parse(editor.occurredOn) }.getOrNull()
+            ?: return TransactionValidation(R.string.transactions_error_date_invalid)
+        val classification = when (editor.type) {
+            TransactionType.TRANSFER -> validateTransfer(editor)
+            TransactionType.INCOME -> validateIncome(editor)
+            else -> validateExpense(editor, amount)
         }
-        val date = try {
-            LocalDate.parse(editor.occurredOn)
-        } catch (_: DateTimeParseException) {
-            null
-        }
-        if (date == null) return TransactionValidation(R.string.transactions_error_date_invalid)
-        if (editor.type == TransactionType.TRANSFER) {
-            if (editor.targetAccountId.isBlank()) {
-                return TransactionValidation(R.string.transactions_error_target_required)
-            }
-            if (editor.accountId == editor.targetAccountId) {
-                return TransactionValidation(R.string.transactions_error_transfer_accounts_different)
-            }
-        } else if (editor.categoryId.isBlank()) {
-            return TransactionValidation(R.string.transactions_error_category_required)
-        }
+        classification.errorResource?.let { return TransactionValidation(it) }
         return TransactionValidation(
             request = TransactionRequest(
                 type = editor.type,
                 accountId = editor.accountId,
-                categoryId = editor.categoryId.takeUnless { editor.type == TransactionType.TRANSFER },
+                categoryId = classification.categoryId,
                 targetAccountId = editor.targetAccountId.takeIf { editor.type == TransactionType.TRANSFER },
                 amount = amount,
                 occurredOn = date.toString(),
-                description = editor.description.trim()
+                description = editor.description.trim(),
+                allocations = classification.allocations
             )
         )
     }
+
+    private fun validateTransfer(editor: TransactionEditorState): TransactionClassification = when {
+        editor.targetAccountId.isBlank() -> TransactionClassification(R.string.transactions_error_target_required)
+        editor.accountId == editor.targetAccountId ->
+            TransactionClassification(R.string.transactions_error_transfer_accounts_different)
+        else -> TransactionClassification()
+    }
+
+    private fun validateIncome(editor: TransactionEditorState): TransactionClassification =
+        if (editor.categoryId.isBlank()) {
+            TransactionClassification(R.string.transactions_error_category_required)
+        } else {
+            TransactionClassification(categoryId = editor.categoryId)
+        }
+
+    private fun validateExpense(editor: TransactionEditorState, amount: BigDecimal): TransactionClassification {
+        if (editor.allocations.isEmpty()) {
+            return TransactionClassification(R.string.transactions_error_allocation_required)
+        }
+        val validations = editor.allocations.map(::validateAllocation)
+        val allocations = validations.mapNotNull { it.allocation }
+        val duplicateCategories = allocations.map { it.categoryId }.distinct().size != allocations.size
+        val total = allocations.fold(BigDecimal.ZERO) { sum, allocation -> sum + allocation.amount }
+        val errorResource = validations.firstNotNullOfOrNull { it.errorResource }
+            ?: when {
+                duplicateCategories -> R.string.transactions_error_allocation_duplicate_category
+                total.compareTo(amount) != 0 -> R.string.transactions_error_allocation_total
+                else -> null
+            }
+        return if (errorResource != null) {
+            TransactionClassification(errorResource)
+        } else {
+            TransactionClassification(allocations = allocations)
+        }
+    }
+
+    private fun validateAllocation(editor: TransactionAllocationEditorState): AllocationValidation {
+        if (editor.categoryId.isBlank()) {
+            return AllocationValidation(errorResource = R.string.transactions_error_category_required)
+        }
+        val amount = parseAmount(editor.amount)
+        if (amount == null || amount <= BigDecimal.ZERO) {
+            return AllocationValidation(errorResource = R.string.transactions_error_allocation_amount_positive)
+        }
+        return AllocationValidation(allocation = ExpenseAllocationRequest(editor.categoryId, amount))
+    }
+
+    private fun parseAmount(value: String): BigDecimal? = runCatching {
+        BigDecimal(value.trim().replace(',', '.')).setScale(2, RoundingMode.HALF_UP)
+    }.getOrNull()
 }
+
+data class AllocationValidation(
+    @StringRes val errorResource: Int? = null,
+    val allocation: ExpenseAllocationRequest? = null
+)
+
+data class TransactionClassification(
+    @StringRes val errorResource: Int? = null,
+    val categoryId: String? = null,
+    val allocations: List<ExpenseAllocationRequest>? = null
+)
 
 sealed interface TransactionsContentState {
     data object Loading : TransactionsContentState
@@ -318,6 +371,19 @@ class TransactionsViewModel(
                     accountId = transaction.accountId,
                     targetAccountId = transaction.targetAccountId.orEmpty(),
                     categoryId = transaction.categoryId.orEmpty(),
+                    allocations = if (transaction.type == TransactionType.EXPENSE) {
+                        transaction.allocations.orEmpty().map { allocation ->
+                            TransactionAllocationEditorState(allocation.categoryId, allocation.amount.toPlainString())
+                        }.ifEmpty {
+                            listOfNotNull(
+                                transaction.categoryId?.let {
+                                    TransactionAllocationEditorState(it, transaction.amount.toPlainString())
+                                }
+                            ).ifEmpty { listOf(TransactionAllocationEditorState()) }
+                        }
+                    } else {
+                        emptyList()
+                    },
                     occurredOn = transaction.occurredOn,
                     description = transaction.description
                 ),

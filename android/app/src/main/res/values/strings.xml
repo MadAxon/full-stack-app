@@ -69,6 +69,13 @@
     <string name="transactions_cancel">Отмена</string>
     <string name="transactions_category">Категория</string>
     <string name="transactions_category_account">%1$s · %2$s</string>
+    <string name="transactions_allocation_category_count">%1$d катег.</string>
+    <string name="transactions_allocation_add">Добавить долю</string>
+    <string name="transactions_allocation_amount">Сумма доли</string>
+    <string name="transactions_allocation_remove">Убрать</string>
+    <string name="transactions_allocation_remainder">Остаток: %1$s</string>
+    <string name="transactions_allocation_sum">Сумма долей: %1$s</string>
+    <string name="transactions_allocation_title">Распределение по категориям</string>
     <string name="transactions_clear_filters">Сбросить фильтры</string>
     <string name="transactions_csv_badge">CSV</string>
     <string name="transactions_date">Дата</string>
@@ -85,6 +92,10 @@
     <string name="transactions_empty">Операций не найдено.</string>
     <string name="transactions_error_account_required">Выберите счёт.</string>
     <string name="transactions_error_amount_positive">Сумма должна быть больше нуля.</string>
+    <string name="transactions_error_allocation_amount_positive">Сумма доли должна быть больше нуля.</string>
+    <string name="transactions_error_allocation_duplicate_category">Категория в долях не должна повторяться.</string>
+    <string name="transactions_error_allocation_required">Добавьте хотя бы одну долю расхода.</string>
+    <string name="transactions_error_allocation_total">Сумма долей должна совпадать с суммой операции.</string>
     <string name="transactions_error_category_required">Выберите категорию.</string>
     <string name="transactions_error_date_invalid">Укажите корректную дату.</string>
     <string name="transactions_error_target_required">Выберите счёт зачисления.</string>

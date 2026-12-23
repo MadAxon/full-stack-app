@@ -73,6 +73,8 @@ import com.finapp.core.network.dto.CategoryDto
 import com.finapp.core.network.dto.TransactionDto
 import com.finapp.core.ui.MoneyFormatter
 import com.finapp.core.ui.UiText
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -157,7 +159,9 @@ fun TransactionsScreen(
         modifier = modifier,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(onClick = onCreate) { Text(stringResource(R.string.transactions_add)) }
+            FloatingActionButton(onClick = onCreate, modifier = Modifier.testTag("transactions-create")) {
+                Text(stringResource(R.string.transactions_add))
+            }
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
@@ -309,6 +313,7 @@ private fun TransactionFiltersPanel(
 }
 
 @Composable
+@Suppress("CyclomaticComplexMethod")
 private fun TransactionRow(transaction: TransactionDto, onClick: () -> Unit) {
     val amount = when (transaction.type) {
         TransactionType.EXPENSE -> stringResource(
@@ -329,7 +334,7 @@ private fun TransactionRow(transaction: TransactionDto, onClick: () -> Unit) {
                         imageVector = Icons.Default.SwapHoriz,
                         contentDescription = stringResource(R.string.transactions_type_transfer)
                     )
-                } else if (!transaction.categoryIcon.isNullOrBlank()) {
+                } else if (transaction.categoryIcon?.isNotBlank() == true) {
                     Icon(
                         imageVector = transactionCategoryVector(transaction.categoryIcon),
                         contentDescription = transaction.categoryName,
@@ -360,7 +365,12 @@ private fun TransactionRow(transaction: TransactionDto, onClick: () -> Unit) {
         } else {
             transaction.accountName
         }
-        val details = transaction.categoryName.orEmpty().takeIf(String::isNotBlank)?.let {
+        val transactionCategoryName = when {
+            transaction.type == TransactionType.EXPENSE && transaction.allocations.orEmpty().size > 1 ->
+                stringResource(R.string.transactions_allocation_category_count, transaction.allocations.orEmpty().size)
+            else -> transaction.categoryName.orEmpty()
+        }
+        val details = transactionCategoryName.takeIf(String::isNotBlank)?.let {
             stringResource(R.string.transactions_category_account, it, accountText)
         } ?: accountText
         Text(details, style = MaterialTheme.typography.bodySmall)
@@ -382,6 +392,7 @@ private fun parseTransactionColor(value: String): Color =
     runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(Color.Gray)
 
 @Composable
+@Suppress("CyclomaticComplexMethod")
 private fun TransactionEditorDialog(
     state: TransactionEditorState,
     accounts: List<AccountDto>,
@@ -398,9 +409,22 @@ private fun TransactionEditorDialog(
     val amountIsPositive = remember(state.amount) {
         runCatching {
             state.amount.trim().replace(',', '.').toBigDecimal()
-                .setScale(2, java.math.RoundingMode.HALF_UP) > java.math.BigDecimal.ZERO
+                .setScale(2, RoundingMode.HALF_UP) > BigDecimal.ZERO
         }.getOrDefault(false)
     }
+    val allocationTotal = remember(state.allocations) {
+        state.allocations.fold(BigDecimal.ZERO) { total, allocation ->
+            total + runCatching {
+                BigDecimal(allocation.amount.trim().replace(',', '.')).setScale(2, RoundingMode.HALF_UP)
+            }.getOrDefault(BigDecimal.ZERO)
+        }
+    }
+    val operationAmount = remember(state.amount) {
+        runCatching { BigDecimal(state.amount.trim().replace(',', '.')).setScale(2, RoundingMode.HALF_UP) }
+            .getOrDefault(BigDecimal.ZERO)
+    }
+    val remainder = operationAmount - allocationTotal
+    val isEditorValid = TransactionValidator.validate(state).isValid
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -428,7 +452,21 @@ private fun TransactionEditorDialog(
                     TransactionType.values.forEach { type ->
                         FilterChip(
                             selected = state.type == type,
-                            onClick = { onChanged(state.copy(type = type, categoryId = "")) },
+                            onClick = {
+                                if (state.type != type) {
+                                    onChanged(
+                                        state.copy(
+                                            type = type,
+                                            categoryId = "",
+                                            allocations = if (type == TransactionType.EXPENSE) {
+                                                listOf(TransactionAllocationEditorState())
+                                            } else {
+                                                emptyList()
+                                            }
+                                        )
+                                    )
+                                }
+                            },
                             label = { Text(typeLabel(type)) },
                             modifier = Modifier.testTag("transaction-editor-type-$type")
                         )
@@ -440,7 +478,8 @@ private fun TransactionEditorDialog(
                     label = { Text(stringResource(R.string.transactions_amount)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     isError = state.amount.isNotBlank() && !amountIsPositive,
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.testTag("transaction-editor-amount")
                 )
                 if (state.amount.isNotBlank() && !amountIsPositive) {
                     Text(
@@ -452,7 +491,8 @@ private fun TransactionEditorDialog(
                     label = stringResource(R.string.transactions_account),
                     selected = accounts.firstOrNull { it.id == state.accountId }?.name.orEmpty(),
                     options = accounts.map { it.id to it.name },
-                    onSelect = { onChanged(state.copy(accountId = it.orEmpty())) }
+                    onSelect = { onChanged(state.copy(accountId = it.orEmpty())) },
+                    buttonTestTag = "transaction-editor-account"
                 )
                 if (state.type == TransactionType.TRANSFER) {
                     SimplePicker(
@@ -461,13 +501,99 @@ private fun TransactionEditorDialog(
                         options = accounts.map { it.id to it.name },
                         onSelect = { onChanged(state.copy(targetAccountId = it.orEmpty())) }
                     )
-                } else {
+                } else if (state.type == TransactionType.INCOME) {
                     SimplePicker(
                         label = stringResource(R.string.transactions_category),
                         selected = categoryChoices.firstOrNull { it.id == state.categoryId }?.name.orEmpty(),
                         options = categoryChoices.map { it.id to it.name },
                         onSelect = { onChanged(state.copy(categoryId = it.orEmpty())) },
-                        modifier = Modifier.testTag("transaction-editor-category")
+                        buttonTestTag = "transaction-editor-category"
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.transactions_allocation_title),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    state.allocations.forEachIndexed { index, allocation ->
+                        val otherCategoryIds = state.allocations.mapIndexedNotNull { rowIndex, row ->
+                            row.categoryId.takeIf { rowIndex != index && it.isNotBlank() }
+                        }.toSet()
+                        val options = categoryChoices.filter { it.id !in otherCategoryIds }
+                        SimplePicker(
+                            label = stringResource(R.string.transactions_category),
+                            selected = options.firstOrNull { it.id == allocation.categoryId }?.name.orEmpty(),
+                            options = options.map { it.id to it.name },
+                            onSelect = { selectedId ->
+                                onChanged(
+                                    state.copy(
+                                        allocations = state.allocations.mapIndexed { rowIndex, row ->
+                                            if (rowIndex == index) row.copy(categoryId = selectedId.orEmpty()) else row
+                                        }
+                                    )
+                                )
+                            },
+                            buttonTestTag = "transaction-editor-allocation-category-$index"
+                        )
+                        OutlinedTextField(
+                            value = allocation.amount,
+                            onValueChange = { value ->
+                                onChanged(
+                                    state.copy(
+                                        allocations = state.allocations.mapIndexed { rowIndex, row ->
+                                            if (rowIndex == index) row.copy(amount = value) else row
+                                        }
+                                    )
+                                )
+                            },
+                            label = { Text(stringResource(R.string.transactions_allocation_amount)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.testTag("transaction-editor-allocation-amount-$index")
+                        )
+                        if (state.allocations.size > 1) {
+                            TextButton(
+                                onClick = {
+                                    onChanged(
+                                        state.copy(
+                                            allocations = state.allocations.filterIndexed { rowIndex, _ ->
+                                                rowIndex !=
+                                                    index
+                                            }
+                                        )
+                                    )
+                                }
+                            ) {
+                                Text(stringResource(R.string.transactions_allocation_remove))
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            onChanged(
+                                state.copy(
+                                    allocations =
+                                    state.allocations + TransactionAllocationEditorState()
+                                )
+                            )
+                        },
+                        modifier = Modifier.testTag("transaction-editor-add-allocation")
+                    ) {
+                        Text(stringResource(R.string.transactions_allocation_add))
+                    }
+                    Text(
+                        stringResource(R.string.transactions_allocation_sum, MoneyFormatter.formatRub(allocationTotal)),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        stringResource(R.string.transactions_allocation_remainder, MoneyFormatter.formatRub(remainder)),
+                        color = if (remainder ==
+                            BigDecimal.ZERO
+                        ) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
                 SingleDatePicker(
@@ -484,7 +610,11 @@ private fun TransactionEditorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onSave, enabled = !isSaving && amountIsPositive) {
+            Button(
+                onClick = onSave,
+                enabled = !isSaving && isEditorValid,
+                modifier = Modifier.testTag("transaction-editor-save")
+            ) {
                 Text(stringResource(R.string.transactions_save))
             }
         },
@@ -581,11 +711,15 @@ private fun SimplePicker(
     selected: String,
     options: List<Pair<String?, String>>,
     onSelect: (String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buttonTestTag: String? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     Column(modifier = modifier) {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth().then(buttonTestTag?.let { Modifier.testTag(it) } ?: Modifier)
+        ) {
             Text(
                 stringResource(
                     R.string.transactions_picker_value,

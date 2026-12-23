@@ -4,6 +4,8 @@ import com.finapp.R
 import com.finapp.core.network.ApiResult
 import com.finapp.core.network.dto.AccountDto
 import com.finapp.core.network.dto.CategoryDto
+import com.finapp.core.network.dto.ExpenseAllocationDto
+import com.finapp.core.network.dto.ExpenseAllocationRequest
 import com.finapp.core.network.dto.TransactionDto
 import com.finapp.core.network.dto.TransactionRequest
 import com.finapp.core.network.dto.TransactionsResponse
@@ -19,6 +21,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -85,8 +89,18 @@ class TransactionsViewModelTest {
         val zero = TransactionValidator.validate(validEditor().copy(amount = "0.00"))
         val negative = TransactionValidator.validate(validEditor().copy(amount = "-0.01"))
         val roundedToZero = TransactionValidator.validate(validEditor().copy(amount = "0.001"))
-        val roundedHalfUp = TransactionValidator.validate(validEditor().copy(amount = "1.235"))
-        val valid = TransactionValidator.validate(validEditor().copy(amount = "1250.10"))
+        val roundedHalfUp = TransactionValidator.validate(
+            validEditor().copy(
+                amount = "1.235",
+                allocations = listOf(TransactionAllocationEditorState("food", "1.24"))
+            )
+        )
+        val valid = TransactionValidator.validate(
+            validEditor().copy(
+                amount = "1250.10",
+                allocations = listOf(TransactionAllocationEditorState("food", "1250.10"))
+            )
+        )
 
         assertEquals(R.string.transactions_error_amount_positive, blank.errorResource)
         assertEquals(R.string.transactions_error_amount_positive, zero.errorResource)
@@ -112,15 +126,88 @@ class TransactionsViewModelTest {
         val result = TransactionValidator.validate(base.copy(targetAccountId = "target"))
         assertTrue(result.isValid)
         assertNull(result.request?.categoryId)
+        assertNull(result.request?.allocations)
         assertEquals("target", result.request?.targetAccountId)
     }
 
     @Test
-    fun `income and expense require category`() {
-        listOf(TransactionType.INCOME, TransactionType.EXPENSE).forEach { type ->
-            val result = TransactionValidator.validate(validEditor().copy(type = type, categoryId = ""))
-            assertEquals(R.string.transactions_error_category_required, result.errorResource)
-        }
+    fun `income requires one category and expense requires valid allocation totals`() {
+        val incomeMissingCategory = TransactionValidator.validate(
+            validEditor().copy(type = TransactionType.INCOME, categoryId = "")
+        )
+        val expenseMissingCategory = TransactionValidator.validate(
+            validEditor().copy(allocations = listOf(TransactionAllocationEditorState(amount = "20.00")))
+        )
+        val expenseMissingAmount = TransactionValidator.validate(
+            validEditor().copy(allocations = listOf(TransactionAllocationEditorState("food", "")))
+        )
+        val expenseWrongTotal = TransactionValidator.validate(
+            validEditor().copy(allocations = listOf(TransactionAllocationEditorState("food", "19.99")))
+        )
+        val expenseDuplicateCategory = TransactionValidator.validate(
+            validEditor().copy(
+                allocations = listOf(
+                    TransactionAllocationEditorState("food", "10.00"),
+                    TransactionAllocationEditorState("food", "10.00")
+                )
+            )
+        )
+        val expenseNoRows = TransactionValidator.validate(validEditor().copy(allocations = emptyList()))
+        val validSplit = TransactionValidator.validate(
+            validEditor().copy(
+                categoryId = "legacy-should-not-send",
+                allocations = listOf(
+                    TransactionAllocationEditorState("food", "12.00"),
+                    TransactionAllocationEditorState("home", "8.00")
+                )
+            )
+        )
+
+        assertEquals(R.string.transactions_error_category_required, incomeMissingCategory.errorResource)
+        assertEquals(R.string.transactions_error_category_required, expenseMissingCategory.errorResource)
+        assertEquals(R.string.transactions_error_allocation_amount_positive, expenseMissingAmount.errorResource)
+        assertEquals(R.string.transactions_error_allocation_total, expenseWrongTotal.errorResource)
+        assertEquals(R.string.transactions_error_allocation_duplicate_category, expenseDuplicateCategory.errorResource)
+        assertEquals(R.string.transactions_error_allocation_required, expenseNoRows.errorResource)
+        assertTrue(validSplit.isValid)
+        assertNull(validSplit.request?.categoryId)
+        assertEquals(
+            listOf(
+                ExpenseAllocationRequest("food", BigDecimal("12.00")),
+                ExpenseAllocationRequest("home", BigDecimal("8.00"))
+            ),
+            validSplit.request?.allocations
+        )
+    }
+
+    @Test
+    fun `transaction request serializes expense allocation amounts as strings`() {
+        val request = TransactionValidator.validate(
+            validEditor().copy(
+                allocations = listOf(
+                    TransactionAllocationEditorState("food", "12.00"),
+                    TransactionAllocationEditorState("home", "8.00")
+                )
+            )
+        ).request!!
+
+        val json = Json { explicitNulls = true }.encodeToString(request)
+
+        assertTrue(json.contains("\"allocations\":["))
+        assertTrue(json.contains("\"categoryId\":\"food\""))
+        assertTrue(json.contains("\"amount\":\"12.00\""))
+        assertTrue(json.contains("\"amount\":\"8.00\""))
+    }
+
+    @Test
+    fun `expense filter selection keeps current selected type`() = runTest {
+        val viewModel = TransactionsViewModel(FakeTransactionsRepository(), FakePreferences("token"))
+        advanceUntilIdle()
+
+        viewModel.onSelectType(TransactionType.EXPENSE)
+        advanceUntilIdle()
+
+        assertEquals(TransactionType.EXPENSE, viewModel.uiState.value.filters.type)
     }
 
     @Test
@@ -217,6 +304,38 @@ class TransactionsViewModelTest {
     }
 
     @Test
+    fun `editing expense restores all allocations and legacy single category`() = runTest {
+        val viewModel = TransactionsViewModel(FakeTransactionsRepository(), FakePreferences("token"))
+        advanceUntilIdle()
+        val splitTransaction = TransactionDto(
+            id = "split-id",
+            type = TransactionType.EXPENSE,
+            accountId = "account",
+            accountName = "Счёт",
+            amount = BigDecimal("20.00"),
+            occurredOn = "2026-12-18",
+            description = "Чек",
+            source = "MANUAL",
+            allocations = listOf(
+                ExpenseAllocationDto("food", "Продукты", "#000000", "food", BigDecimal("12.00")),
+                ExpenseAllocationDto("home", "Дом", "#000000", "home", BigDecimal("8.00"))
+            )
+        )
+
+        viewModel.onOpenEditEditor(splitTransaction)
+        assertEquals(
+            listOf(TransactionAllocationEditorState("food", "12.00"), TransactionAllocationEditorState("home", "8.00")),
+            viewModel.uiState.value.editor?.allocations
+        )
+
+        viewModel.onOpenEditEditor(splitTransaction.copy(categoryId = "legacy", allocations = null))
+        assertEquals(
+            listOf(TransactionAllocationEditorState("legacy", "20.00")),
+            viewModel.uiState.value.editor?.allocations
+        )
+    }
+
+    @Test
     fun `saving valid transfer posts null category and separate target`() = runTest {
         val prefs = FakePreferences("token")
         val repository = FakeTransactionsRepository()
@@ -241,6 +360,7 @@ class TransactionsViewModelTest {
         amount = "20.00",
         accountId = "source",
         categoryId = "food",
+        allocations = listOf(TransactionAllocationEditorState("food", "20.00")),
         occurredOn = "2026-12-18",
         description = " Lunch "
     )

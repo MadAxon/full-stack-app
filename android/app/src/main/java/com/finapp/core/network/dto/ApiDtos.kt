@@ -44,6 +44,13 @@ data class UpdateCategoryRequest(
 data class CategoryRuleRequest(val categoryId: String, val keyword: String, val direction: String, val priority: Int)
 
 @Serializable
+data class ExpenseAllocationRequest(
+    val categoryId: String,
+    @Serializable(with = BigDecimalSerializer::class)
+    val amount: BigDecimal
+)
+
+@Serializable
 data class TransactionRequest(
     val type: String,
     val accountId: String,
@@ -52,7 +59,8 @@ data class TransactionRequest(
     @Serializable(with = BigDecimalSerializer::class)
     val amount: BigDecimal,
     val occurredOn: String,
-    val description: String
+    val description: String,
+    val allocations: List<ExpenseAllocationRequest>? = null
 )
 
 @Serializable
@@ -149,7 +157,18 @@ data class TransactionDto(
     val occurredOn: String,
     val description: String,
     val source: String,
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val allocations: List<ExpenseAllocationDto>? = null
+)
+
+@Serializable
+data class ExpenseAllocationDto(
+    val categoryId: String,
+    val categoryName: String,
+    val categoryColor: String,
+    val categoryIcon: String,
+    @Serializable(with = BigDecimalSerializer::class)
+    val amount: BigDecimal
 )
 
 @Serializable
